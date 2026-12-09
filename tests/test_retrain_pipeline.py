@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import pandas as pd
+import pytest
 
 from src.models.retrain_pipeline import (
     extract_features_from_corpus,
@@ -27,10 +28,12 @@ def test_map_archetype_to_profile():
 
 
 def test_extract_features_from_corpus():
-    """Verify feature extraction from extracted historical corpus preserves schemas and partitions."""
+    """Verify feature extraction from cleaned historical corpus preserves schemas and partitions."""
+    if not Path("data/processed/clean_shipwrecks.jsonl").exists():
+        pytest.skip("Local clean_shipwrecks.jsonl not generated yet")
     df = extract_features_from_corpus(
-        jsonl_path="data/raw/wikipedia_maritime_extracts.jsonl",
-        geojson_path="data/processed/expanded_shipwreck_catalog.geojson",
+        jsonl_path="data/processed/clean_shipwrecks.jsonl",
+        geojson_path="data/processed/clean_shipwrecks.geojson",
         rng_seed=42,
     )
     assert isinstance(df, pd.DataFrame)
@@ -79,13 +82,15 @@ def test_run_backtrack_for_training_wrecks():
 
 def test_retrain_models_evaluation_metrics(tmp_path: Path):
     """Verify that retrain_models runs end-to-end, writing models and returning valid evaluation metrics."""
+    if not Path("data/processed/clean_shipwrecks.jsonl").exists():
+        pytest.skip("Local clean_shipwrecks.jsonl not generated yet")
     foundering_out = str(tmp_path / "foundering_model.pkl")
     gnn_out = str(tmp_path / "convoy_gnn.pt")
     metrics_out = str(tmp_path / "metrics.json")
 
     metrics = retrain_models(
-        jsonl_path="data/raw/wikipedia_maritime_extracts.jsonl",
-        catalog_path="data/processed/expanded_shipwreck_catalog.geojson",
+        jsonl_path="data/processed/clean_shipwrecks.jsonl",
+        catalog_path="data/processed/clean_shipwrecks.geojson",
         foundering_out=foundering_out,
         gnn_out=gnn_out,
         metrics_out=metrics_out,

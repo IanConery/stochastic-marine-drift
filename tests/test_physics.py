@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 
 from src.modules.current import (
+    OceanCurrentGrid,
+    compute_anomalous_ekman_velocity,
     compute_ekman_surface_velocity,
     coriolis_parameter,
     interpolate_current_with_depth,
@@ -15,6 +17,7 @@ from src.modules.deep_water import (
     simulate_3d_descent,
 )
 from src.modules.extreme_event import (
+    StormTrack,
     TropicalCyclone,
     haversine_distance_and_bearing,
 )
@@ -23,13 +26,17 @@ from src.modules.stokes import (
     compute_stokes_profile,
     compute_surface_stokes_speed,
 )
+from src.modules.tides import evaluate_tidal_state
 from src.modules.wind import (
     compute_land_sea_breeze_perturbation,
     perturb_wind_vector,
     sample_weibull_turbulence,
+    step_ou_process,
     wind_components_from_speed_dir,
     wind_speed_and_direction,
 )
+from src.models.backtrack import ReverseLagrangianBacktracker
+from src.models.forward_drift import EnvironmentalConditions
 from src.profiles.presets import SPANISH_GALLEON_1620
 
 
@@ -271,3 +278,126 @@ def test_bi_directional_descent_ascent_symmetry():
     assert math.isclose(sps_x, rec_sps_x, rel_tol=1e-4, abs_tol=1e-2)
     assert math.isclose(sps_y, rec_sps_y, rel_tol=1e-4, abs_tol=1e-2)
     assert math.isclose(descent_time, ascent_time, rel_tol=1e-5)
+
+
+# =========================================================================
+# 6. Analytical Magnitude, Coastal Continuity, Moving Storms, Tides & Land Blocking
+# =========================================================================
+
+def test_stokes_exact_analytical_magnitude():
+    """Verify exact narrow-band deep-water Stokes drift U_s(0) = pi^3 * Hs^2 / (g * Tp^3)."""
+    hs, tp, g = 4.0, 9.0, 9.80665
+    expected = (math.pi ** 3) * (hs ** 2) / (g * (tp ** 3))
+    got = compute_surface_stokes_speed(hs, tp)
+    assert math.isclose(got, expected, rel_tol=1e-6)
+
+
+def test_weibull_turbulence_intensity_controls_std_and_ou_correlates():
+    """Verify Weibull turbulence_intensity matches empirical std/mean and OU steps stay correlated."""
+    rng = np.random.default_rng(7)
+    ti = 0.25
+    samples = np.array([sample_weibull_turbulence(10.0, turbulence_intensity=ti, rng=rng) for _ in range(4000)])
+    assert math.isclose(float(samples.mean()), 10.0, rel_tol=0.03)
+    assert math.isclose(float(samples.std()) / 10.0, ti, rel_tol=0.10)
+
+    # Ornstein-Uhlenbeck process must exhibit positive lag-1 autocorrelation
+    val = 0.0
+    series = []
+    for _ in range(300):
+        val = step_ou_process(val, dt_seconds=300.0, tau_seconds=3600.0, sigma=1.5, rng=rng)
+        series.append(val)
+    arr = np.array(series)
+    ac1 = float(np.corrcoef(arr[:-1], arr[1:])[0, 1])
+    assert ac1 > 0.75
+
+
+def test_ocean_current_grid_c0_coastal_continuity_and_anomalous_ekman():
+    """Verify OceanCurrentGrid has no partial-NaN -> 4-NaN coastal jump and separates anomalous Ekman."""
+    lats = np.array([24.0, 24.25, 24.50])
+    lons = np.array([-82.0, -81.75, -81.50])
+    u = np.array([
+        [0.60, np.nan, np.nan],
+        [0.60, np.nan, np.nan],
+        [0.60, np.nan, np.nan],
+    ])
+    v = np.zeros_like(u)
+    grid = OceanCurrentGrid(lats=lats, lons=lons, u_m_s=u, v_m_s=v)
+
+    u_open, _ = grid.sample_velocity_bilinear(24.25, -82.0)
+    u_mid, _ = grid.sample_velocity_bilinear(24.25, -81.875)
+    u_edge_left, _ = grid.sample_velocity_bilinear(24.25, -81.751)
+    u_edge_right, _ = grid.sample_velocity_bilinear(24.25, -81.749)
+
+    assert math.isclose(u_open, 0.60, abs_tol=1e-6)
+    assert u_edge_left < u_mid < u_open  # Monotonic smooth attenuation toward masked coastal cell
+    assert abs(u_edge_left - u_edge_right) < 0.02  # C^0 continuity across coastal cell boundary
+
+    # Anomalous Ekman vanishes exactly at the climatological trade-wind baseline (-6.0, -1.5) and activates in storms
+    u_calm, v_calm = compute_anomalous_ekman_velocity(u10=-6.0, v10=-1.5, latitude_deg=22.0)
+    assert math.isclose(u_calm, 0.0, abs_tol=1e-9) and math.isclose(v_calm, 0.0, abs_tol=1e-9)
+    u_storm, v_storm = compute_anomalous_ekman_velocity(u10=0.0, v10=35.0, latitude_deg=22.0)
+    assert u_storm > 0.1 and v_storm > 0.1
+
+
+def test_moving_storm_track_interpolation_and_lifespan():
+    """Verify StormTrack linearly interpolates moving eye, preserves translation, and drops out."""
+    c0 = TropicalCyclone(
+        storm_name="TestHurricane", year=2015, eye_lat=24.0, eye_lon=-80.0,
+        v_max_m_s=50.0, p_central_hpa=950.0, r_max_km=35.0, u_trans_m_s=-4.7, v_trans_m_s=0.0,
+    )
+    c1 = TropicalCyclone(
+        storm_name="TestHurricane", year=2015, eye_lat=24.0, eye_lon=-81.0,
+        v_max_m_s=60.0, p_central_hpa=940.0, r_max_km=35.0, u_trans_m_s=-4.7, v_trans_m_s=0.0,
+    )
+    track = StormTrack(storm_name="TestHurricane", year=2015, waypoints=((0.0, c0), (6.0, c1)))
+    mid = track.snapshot_at(3.0)
+    assert mid is not None
+    assert math.isclose(mid.eye_lat, 24.0, abs_tol=1e-6)
+    assert math.isclose(mid.eye_lon, -80.5, abs_tol=1e-6)
+    assert math.isclose(mid.v_max_m_s, 55.0, abs_tol=1e-6)
+    assert mid.u_trans_m_s < -3.0  # Moving westward
+
+    # Outside storm lifespan -> no forcing
+    assert track.snapshot_at(24.0) is None
+    assert track.evaluate_at_time(24.0, -80.5, 24.0) == (0.0, 0.0, 1013.25)
+
+
+def test_harmonic_tidal_state_shelf_vs_abyss():
+    """Verify 4-constituent harmonic tide produces realistic elevation and stronger shallow-shelf currents."""
+    eta_sh, u_sh, v_sh = evaluate_tidal_state(24.5, -81.8, water_depth_m=10.0, epoch_hours=3.0)
+    eta_dp, u_dp, v_dp = evaluate_tidal_state(24.5, -81.8, water_depth_m=4000.0, epoch_hours=3.0)
+    assert abs(eta_sh) < 1.5
+    assert math.isclose(eta_sh, eta_dp, rel_tol=1e-6)
+    assert math.hypot(u_sh, v_sh) > 0.01
+    assert math.hypot(u_dp, v_dp) == 0.0
+
+
+def test_reverse_backtracker_blocks_ocean_particles_crossing_land():
+    """ReverseLagrangianBacktracker must block ocean particles from crossing an island barrier."""
+    # Barrier island wall at lon <= -82.05 (depth = -50 m elevation above sea level)
+    def wall_bathy(_lat: float, lon: float) -> float:
+        return -50.0 if lon <= -82.05 else 30.0
+
+    env = EnvironmentalConditions(
+        u10_wind_m_s=15.0,  # Blowing east -> reverse time moves west toward barrier island
+        v10_wind_m_s=0.0,
+        u_ocean_current_m_s=0.6,
+        v_ocean_current_m_s=0.0,
+        water_depth_m=30.0,
+        bathymetry_source=wall_bathy,
+    )
+    bt = ReverseLagrangianBacktracker(
+        profile=SPANISH_GALLEON_1620, num_particles=20, dt_seconds=600.0, rng_seed=42
+    )
+    res = bt.run(
+        seafloor_lat=24.5,
+        seafloor_lon=-82.0,
+        seafloor_depth_m=1.0,
+        total_hours=6.0,
+        env=env,
+        seafloor_uncertainty_m=100.0,
+    )
+    for p in res.valid_particles:
+        # No ocean particle may tunnel deep inland west of the barrier wall
+        assert p.current_lon >= -82.06
+

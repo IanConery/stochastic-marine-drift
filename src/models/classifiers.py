@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     HistGradientBoostingClassifier,
@@ -137,27 +138,41 @@ def run_scenario_weighting_and_ensembles(
         ("HistGradientBoosting", HistGradientBoostingClassifier(max_iter=150, max_depth=5, learning_rate=0.05, random_state=random_state)),
     ]
 
+    # Select best scenario ranker strictly via inner GroupKFold OOF weighted drift error on TRAIN
+    # (never using the holdout test set for model selection).
+    groups_tr = train_df["drifter_id"].to_numpy()
+    cv = GroupKFold(n_splits=min(n_splits, max(2, int(len(np.unique(groups_tr))))))
+
     ranker_rows: List[Dict[str, Any]] = []
     best_ranker_name = ""
-    best_ranker_err = float("inf")
-    best_ranker_pipe = None
+    best_oof_err = float("inf")
+    best_oof_weights = None
     best_te_weights = None
 
     for name, clf in rankers:
         pipe = Pipeline([
             ("prep", _make_preprocessor(SCENARIO_RANK_NUM_COLS, DRIFT_CAT_COLS)),
-            ("clf", clf),
+            ("clf", clone(clf)),
         ])
+        oof_raw = cross_val_predict(pipe, X_tr, y_tr_cls, cv=cv, groups=groups_tr, method="predict_proba")
         pipe.fit(X_tr, y_tr_cls)
+        classes_arr = pipe.named_steps["clf"].classes_
+
+        oof_probs = np.zeros((len(X_tr), 3), dtype=np.float64)
+        for ci, cls_id in enumerate(classes_arr):
+            if ci < oof_raw.shape[1]:
+                oof_probs[:, int(cls_id)] = oof_raw[:, ci]
+        oof_probs = oof_probs / np.maximum(1e-12, oof_probs.sum(axis=1, keepdims=True))
+        y_oof_w = np.einsum("ij,ijk->ik", oof_probs, s_tr)
+        oof_err_km = float(np.mean(np.hypot(y_tr_reg[:, 0] - y_oof_w[:, 0], y_tr_reg[:, 1] - y_oof_w[:, 1])) / 1000.0)
+
         probs = pipe.predict_proba(X_te)
-        # Ensure 3-column probability alignment if a tiny synthetic fold lacks a class
         full_probs = np.zeros((len(X_te), 3), dtype=np.float64)
-        for ci, cls_id in enumerate(pipe.named_steps["clf"].classes_):
+        for ci, cls_id in enumerate(classes_arr):
             full_probs[:, int(cls_id)] = probs[:, ci]
         full_probs = full_probs / np.maximum(1e-12, full_probs.sum(axis=1, keepdims=True))
 
         pred_cls = np.argmax(full_probs, axis=1)
-        # Weighted Top-3 scenario prediction: y_weighted = sum_k w_k * y_{phys, k}
         y_weighted = np.einsum("ij,ijk->ik", full_probs, s_te)
         mean_err = float(np.mean(np.hypot(y_te_reg[:, 0] - y_weighted[:, 0], y_te_reg[:, 1] - y_weighted[:, 1])) / 1000.0)
 
@@ -165,27 +180,21 @@ def run_scenario_weighting_and_ensembles(
         p_clip = p_clip / p_clip.sum(axis=1, keepdims=True)
         ranker_rows.append({
             "ranker_model": name,
+            "oof_weighted_err_km": round(oof_err_km, 3),
             "accuracy": round(float(accuracy_score(y_te_cls, pred_cls)), 4),
             "macro_f1": round(float(f1_score(y_te_cls, pred_cls, average="macro", zero_division=0)), 4),
             "log_loss": round(float(log_loss(y_te_cls, p_clip, labels=[0, 1, 2])), 4),
             "weighted_drift_err_km": round(mean_err, 3),
         })
-        if mean_err < best_ranker_err:
-            best_ranker_err = mean_err
+        if oof_err_km < best_oof_err:
+            best_oof_err = oof_err_km
             best_ranker_name = name
-            best_ranker_pipe = pipe
+            best_oof_weights = oof_probs
             best_te_weights = full_probs
 
     ranker_df = pd.DataFrame(ranker_rows)
-
-    # Out-of-fold scenario weights on training buoys via GroupKFold
-    groups_tr = train_df["drifter_id"].to_numpy()
-    cv = GroupKFold(n_splits=min(n_splits, max(2, int(len(np.unique(groups_tr))))))
-    oof_probs_raw = cross_val_predict(best_ranker_pipe, X_tr, y_tr_cls, cv=cv, groups=groups_tr, method="predict_proba")
-    oof_weights = np.zeros((len(X_tr), 3), dtype=np.float64)
-    for ci, cls_id in enumerate(best_ranker_pipe.named_steps["clf"].classes_):
-        oof_weights[:, int(cls_id)] = oof_probs_raw[:, ci]
-    oof_weights = oof_weights / np.maximum(1e-12, oof_weights.sum(axis=1, keepdims=True))
+    assert best_oof_weights is not None and best_te_weights is not None
+    oof_weights = best_oof_weights
 
     y_tr_weighted = np.einsum("ij,ijk->ik", oof_weights, s_tr)
     y_te_weighted = np.einsum("ij,ijk->ik", best_te_weights, s_te)
@@ -311,8 +320,8 @@ def run_historical_fate_classification(
     df["fate_4class"] = df["casualty_fate"].map(fate_map).fillna("fire_beached_survived")
     df["is_reef_grounding"] = (df["casualty_fate"] == "grounded_reef").astype(int)
 
-    # Strictly pre-loss vessel architecture, era & geophysical predictors (explicitly excluding
-    # `cause_of_loss` to avoid near-tautological proxy leakage into `casualty_fate`).
+    # Vessel architecture, historical era & regional/wreck-site geophysical predictors
+    # (explicitly excluding `cause_of_loss`; note site bathymetry reflects loss-area environment).
     num_cols = [
         "loss_year",
         "tonnage",
@@ -326,8 +335,7 @@ def run_historical_fate_classification(
     ]
     cat_cols = [
         "macro_archetype",
-        "hull_material",
-        "propulsion_type",
+        "rig_type",
         "era",
         "nationality_group",
         "region_subbasin",
@@ -364,7 +372,7 @@ def run_historical_fate_classification(
 
     for name, clf in models:
         # 4-Class Casualty Fate
-        pipe4 = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clf)])
+        pipe4 = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clone(clf))])
         pipe4.fit(X_tr, y_tr_4)
         p4 = pipe4.predict(X_te)
         prob4 = pipe4.predict_proba(X_te)
@@ -386,8 +394,7 @@ def run_historical_fate_classification(
             best_model_name = name
             best_cm = confusion_matrix(y_te_4, p4, labels=classes_order)
 
-        # Binary Reef Grounding Detector (fresh clone via re-instantiation)
-        from sklearn.base import clone
+        # Binary Reef Grounding Detector
         pipe_b = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clone(clf))])
         pipe_b.fit(X_tr, y_tr_bin)
         pb = pipe_b.predict(X_te)
@@ -433,17 +440,16 @@ def run_noaa_hazard_classification(
         "wreck_showing_masts": "visible_hull_or_masts",
         "distributed_remains": "non_dangerous_wreck",
     }
-    df["hazard_3class"] = df["noaa_wreck_category"].map(cat_map).dropna()
+    df["hazard_3class"] = df["noaa_wreck_category"].map(cat_map)
     df = df.dropna(subset=["hazard_3class"]).copy()
 
+    # Purely physical seafloor/storm features (excluding raw lat/lon to prevent spatial memorization)
     num_cols = [
         "etopo_depth_m",
         "seafloor_slope_deg",
         "dist_to_coast_km",
         "ibtracs_storms_150km",
         "ibtracs_site_max_wind_ms",
-        "wreck_lat",
-        "wreck_lon",
     ]
     cat_cols = ["region_subbasin"]
 
@@ -467,18 +473,21 @@ def run_noaa_hazard_classification(
     best_name = ""
 
     for name, clf in models:
-        pipe = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clf)])
+        pipe = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clone(clf))])
         pipe.fit(X_tr, y_tr)
         pred = pipe.predict(X_te)
         prob = pipe.predict_proba(X_te)
         f1_m = float(f1_score(y_te, pred, average="macro", zero_division=0))
-        auc_ovr = float(roc_auc_score(y_te, prob, multi_class="ovr", average="macro", labels=pipe.named_steps["clf"].classes_))
+        try:
+            auc_ovr = float(roc_auc_score(y_te, prob, multi_class="ovr", average="macro", labels=pipe.named_steps["clf"].classes_))
+        except ValueError:
+            auc_ovr = float("nan")
         rows.append({
             "classifier": name,
             "accuracy": round(float(accuracy_score(y_te, pred)), 4),
             "balanced_acc": round(float(balanced_accuracy_score(y_te, pred)), 4),
             "macro_f1": round(f1_m, 4),
-            "roc_auc_ovr": round(auc_ovr, 4),
+            "roc_auc_ovr": round(auc_ovr, 4) if not math.isnan(auc_ovr) else None,
         })
         if f1_m > best_f1:
             best_f1 = f1_m

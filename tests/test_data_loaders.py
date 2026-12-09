@@ -108,7 +108,7 @@ def test_cyclone_exposure_and_monthly_timeseries_synthetic():
     assert exp["loss_year_nearest_storm_km"] < 15.0
 
     ts = build_monthly_storm_timeseries(tracks)
-    assert len(ts) == 24  # 2015-01 through 2016-12
+    assert len(ts) == 22  # 2015-01 through 2016-10 (no future zero-padding past last observed month)
     oct_2015 = ts[ts["year_month"] == "2015-10"].iloc[0]
     assert oct_2015["storm_count"] == 1
     assert oct_2015["major_hurricane_count"] == 1

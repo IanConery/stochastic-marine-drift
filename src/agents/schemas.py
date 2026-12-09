@@ -111,18 +111,39 @@ class EpistemicPrior(BaseModel):
     def sample_initial_position(
         self, lkp_lat: float, lkp_lon: float, rng: Optional[np.random.Generator] = None
     ) -> Tuple[float, float]:
-        """Sample a perturbed initial particle position around LKP based on spatial variance."""
+        """Sample a perturbed initial particle position around LKP using spatial covariance."""
         gen = rng if rng is not None else np.random.default_rng()
-        std_meters = self.spatial_prior_std_nmi * METERS_PER_NAUTICAL_MILE
+        if self.spatial_covariance_matrix_m2:
+            cov = np.asarray(self.spatial_covariance_matrix_m2, dtype=np.float64)
+            if cov.shape == (2, 2) and np.all(np.isfinite(cov)):
+                sym_cov = 0.5 * (cov + cov.T)
+                try:
+                    # Only invoke multivariate_normal if non-degenerate
+                    eigvals = np.linalg.eigvalsh(sym_cov)
+                    if float(eigvals.min()) >= -1e-6:
+                        sample = gen.multivariate_normal([0.0, 0.0], np.maximum(sym_cov, 0.0) if float(eigvals.min()) < 0 else sym_cov)
+                        d_lat, d_lon = meters_to_lat_lon_offsets(float(sample[0]), float(sample[1]), lkp_lat)
+                        return lkp_lat + d_lat, lkp_lon + d_lon
+                except np.linalg.LinAlgError:
+                    pass
 
-        # Sample Gaussian offsets in local meters
+        std_meters = self.spatial_prior_std_nmi * METERS_PER_NAUTICAL_MILE
         dx_m = float(gen.normal(loc=0.0, scale=std_meters))
         dy_m = float(gen.normal(loc=0.0, scale=std_meters))
-
-        # Convert meter offsets to delta degrees using shared geo utility
         d_lat, d_lon = meters_to_lat_lon_offsets(dx_m, dy_m, lkp_lat)
-
         return lkp_lat + d_lat, lkp_lon + d_lon
+
+    def sample_temporal_offset_hours(
+        self,
+        rng: Optional[np.random.Generator] = None,
+        max_abs_hours: Optional[float] = None,
+    ) -> float:
+        """Sample archival LKP timing uncertainty offset in hours."""
+        if self.temporal_prior_std_hours <= 0.0:
+            return 0.0
+        gen = rng if rng is not None else np.random.default_rng()
+        bound = max_abs_hours if max_abs_hours is not None else (2.5 * self.temporal_prior_std_hours)
+        return float(np.clip(gen.normal(0.0, self.temporal_prior_std_hours), -bound, bound))
 
 
 class JudgeEvaluationRecord(BaseModel):

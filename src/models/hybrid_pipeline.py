@@ -852,8 +852,21 @@ def run_shipwreck_depth_residual_ablation(
         "ibtracs_site_max_wind_ms",
     ]
     hybrid_num = ["etopo_log"] + ml_only_num
-    cat_cols = ["region_subbasin", "noaa_wreck_category"]
-    cv = KFold(n_splits=n_splits, shuffle=True, random_state=42)
+    # Strictly geophysical & basin predictors (excluding `noaa_wreck_category`, which NOAA
+    # assigns directly from sounded depth <= 20 m, preventing hydrographic target leakage).
+    cat_cols = ["region_subbasin"]
+    # Spatial block cross-validation (1-deg lat/lon cells) to prevent co-located harbor leakage
+    spatial_blocks = (
+        np.floor(train_df["wreck_lat"].to_numpy(dtype=np.float64)).astype(int) * 1000
+        + np.floor(train_df["wreck_lon"].to_numpy(dtype=np.float64)).astype(int)
+    )
+    n_unique_blocks = int(len(np.unique(spatial_blocks)))
+    if n_unique_blocks >= 2:
+        cv = GroupKFold(n_splits=min(n_splits, n_unique_blocks))
+        cv_fit_kwargs: Dict[str, Any] = {"groups": spatial_blocks}
+    else:
+        cv = KFold(n_splits=min(n_splits, max(2, len(train_df))), shuffle=True, random_state=42)
+        cv_fit_kwargs = {}
 
     # 1. Naive Baseline
     pred_naive_log = np.full_like(y_test_log, float(np.median(y_train_log)))
@@ -873,7 +886,7 @@ def run_shipwreck_depth_residual_ablation(
         scoring="neg_root_mean_squared_error",
         n_jobs=-1,
     )
-    ml_grid.fit(train_df[ml_only_num + cat_cols], y_train_log)
+    ml_grid.fit(train_df[ml_only_num + cat_cols], y_train_log, **cv_fit_kwargs)
     pred_ml_log = ml_grid.predict(test_df[ml_only_num + cat_cols])
 
     # 4A. Hybrid ETOPO1 + In-Fold Regime PCA/KMeans + Residual Poly-Ridge
@@ -899,7 +912,7 @@ def run_shipwreck_depth_residual_ablation(
         scoring="neg_root_mean_squared_error",
         n_jobs=-1,
     )
-    hyb_ridge_grid.fit(train_df[hybrid_num + cat_cols], r_train_log)
+    hyb_ridge_grid.fit(train_df[hybrid_num + cat_cols], r_train_log, **cv_fit_kwargs)
     pred_hyb_ridge_log = etopo_test_log + hyb_ridge_grid.predict(test_df[hybrid_num + cat_cols])
 
     # 4B. Hybrid ETOPO1 + Residual LASSO (L1 sparsity)
@@ -923,7 +936,7 @@ def run_shipwreck_depth_residual_ablation(
         scoring="neg_root_mean_squared_error",
         n_jobs=-1,
     )
-    hyb_lasso_grid.fit(train_df[hybrid_num + cat_cols], r_train_log)
+    hyb_lasso_grid.fit(train_df[hybrid_num + cat_cols], r_train_log, **cv_fit_kwargs)
     pred_hyb_lasso_log = etopo_test_log + hyb_lasso_grid.predict(test_df[hybrid_num + cat_cols])
 
     max_train_log = float(np.max(y_train_log))

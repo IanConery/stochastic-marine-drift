@@ -78,13 +78,20 @@ def test_real_ibtracs_resolution_and_genuine_seafloor_termination():
     # Shallow reef case must genuinely ground on real ETOPO1 and use real NOAA AOML currents when present
     atocha_res = runner.run_case(EXPANDED_HISTORICAL_BENCHMARKS["atocha"], rng_seed=42)
     assert atocha_res.bidirectional is not None
-    assert atocha_res.bidirectional.bathymetry_source_label == "noaa_etopo1"
+    assert atocha_res.bidirectional.bathymetry_source_label in ("noaa_etopo1", "noaa_etopo2022_30s")
     if Path(DEFAULT_CURRENTS_PATH).exists():
         assert atocha_res.bidirectional.current_source_label == "noaa_aoml_gdp_m09"
     if Path(DEFAULT_FOUNDERING_MODEL_PATH).exists():
         assert atocha_res.bidirectional.survival_model_label == "cox_ph_survival"
+    # Historical search disables pelagic GDP buoy residual by default (selectable explicitly for ablation)
+    assert atocha_res.bidirectional.drift_residual_label == "none"
     if Path(DEFAULT_DRIFT_RESIDUAL_PATH).exists():
-        assert atocha_res.bidirectional.drift_residual_label == "gdp_ridge"
+        runner_res = HistoricalBenchmarkRunner(
+            num_particles=20, dt_seconds=300.0, use_real_etopo=True, use_real_ibtracs=True, use_drift_residual=True, run_pinn_check=False
+        )
+        atocha_with_res = runner_res.run_case(EXPANDED_HISTORICAL_BENCHMARKS["atocha"], rng_seed=42)
+        assert atocha_with_res.bidirectional is not None
+        assert atocha_with_res.bidirectional.drift_residual_label == "gdp_ridge"
     assert atocha_res.bidirectional.grounded_count > 0
     assert atocha_res.bidirectional.kde_closure is not None
     assert atocha_res.bidirectional.kde_closure.has_overlap is True

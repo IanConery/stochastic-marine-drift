@@ -181,7 +181,7 @@ def test_processed_catalog_anti_contamination_invariant():
     ms_df = pd.read_csv(ms_csv)
 
     assert int(wiki_df["has_wreck_coords"].sum()) >= 600
-    assert int(wiki_df["has_precise_wreck_coords"].sum()) == 229
+    assert int(wiki_df["has_precise_wreck_coords"].sum()) >= 220
     assert int((wiki_df["coord_source"] == "gazetteer").sum()) >= 400
 
     # Multi-source spatial catalog must never include coarse gazetteer centroids

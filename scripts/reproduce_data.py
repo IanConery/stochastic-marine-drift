@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 ENV_FILES = (
     Path("data/raw/environmental/caribbean_etopo1.nc"),
+    Path("data/raw/environmental/caribbean_etopo2022_30s.nc"),
     Path("data/raw/environmental/ibtracs.NA.list.v04r01.csv"),
     Path("data/raw/environmental/caribbean_currents_monthly.nc"),
 )

@@ -11,8 +11,8 @@ def compute_surface_stokes_speed(
 ) -> float:
     """Compute surface Stokes drift speed in deep water.
 
-    Uses deep-water monochromatic approximation:
-        U_s(0) = (pi^3 * H_s^2) / (2 * g * T_p^3)
+    Uses the deep-water narrow-band random-sea formulation (H_s = 4 * sqrt(m_0)):
+        U_s(0) = (pi^3 * H_s^2) / (g * T_p^3)
 
     Args:
         wave_height_m: Significant wave height (H_s) in meters. Must be >= 0.
@@ -32,7 +32,7 @@ def compute_surface_stokes_speed(
     if wave_height_m == 0.0:
         return 0.0
 
-    return (math.pi**3 * (wave_height_m**2)) / (2.0 * gravity * (peak_period_s**3))
+    return (math.pi**3 * (wave_height_m**2)) / (gravity * (peak_period_s**3))
 
 
 def compute_stokes_drift_vector(

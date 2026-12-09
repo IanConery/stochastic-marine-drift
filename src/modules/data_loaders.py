@@ -11,13 +11,25 @@ import xarray as xr
 
 from src.modules.collision import BathymetricGrid
 from src.modules.current import OceanCurrentGrid
-from src.modules.extreme_event import TropicalCyclone
+from src.modules.extreme_event import StormTrack, TropicalCyclone
 from src.utils.geo import METERS_PER_DEGREE_LAT, knots_to_m_s
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ETOPO_PATH = "data/raw/environmental/caribbean_etopo1.nc"
+DEFAULT_ETOPO2022_PATH = "data/raw/environmental/caribbean_etopo2022_30s.nc"
 DEFAULT_IBTRACS_PATH = "data/raw/environmental/ibtracs.NA.list.v04r01.csv"
 DEFAULT_CURRENTS_PATH = "data/raw/environmental/caribbean_currents_monthly.nc"
+
+
+def resolve_best_bathymetry_path(
+    preferred: str | Path = DEFAULT_ETOPO_PATH,
+) -> Path:
+    """Return higher-resolution ETOPO 2022 30s NetCDF when default is requested and 30s is cached."""
+    if str(preferred) == DEFAULT_ETOPO_PATH:
+        hi_res = resolve_data_path(DEFAULT_ETOPO2022_PATH)
+        if hi_res.exists():
+            return hi_res
+    return resolve_data_path(preferred)
 
 
 def resolve_data_path(path: str | Path) -> Path:
@@ -416,6 +428,65 @@ def ibtracs_row_to_cyclone(row: pd.Series | Dict[str, Any]) -> TropicalCyclone:
     )
 
 
+def build_ibtracs_storm_track(
+    tracks_df: pd.DataFrame,
+    sid: str,
+    ref_time: pd.Timestamp,
+) -> Optional[StormTrack]:
+    """Build a time-evolving StormTrack for a single IBTrACS storm SID centered at ``ref_time``.
+
+    Elapsed hours on each waypoint are relative to ``ref_time`` (negative before, positive after),
+    with finite-difference forward translation speeds computed from consecutive 3h/6h fixes.
+    """
+    sub = tracks_df[tracks_df["sid"] == sid].dropna(subset=["iso_time", "lat", "lon"]).sort_values("iso_time")
+    if sub.empty:
+        return None
+    timed_snaps = []
+    for _, r in sub.iterrows():
+        dt_h = float((r["iso_time"] - ref_time).total_seconds() / 3600.0)
+        timed_snaps.append((dt_h, ibtracs_row_to_cyclone(r)))
+    name = str(sub.iloc[0]["name"])
+    year = int(sub.iloc[0]["season"])
+    return StormTrack.from_snapshots(storm_name=name, year=year, timed_snapshots=timed_snaps)
+
+
+def extract_site_storm_chronology(
+    tracks_df: pd.DataFrame,
+    lat: float,
+    lon: float,
+    start_year: int,
+    max_dist_km: float = 150.0,
+    min_wind_ms: float = 33.0,
+) -> List[TropicalCyclone]:
+    """Extract all historical IBTrACS cyclones (>= ``min_wind_ms``) passing within ``max_dist_km`` after ``start_year``.
+
+    Returns one closest-approach TropicalCyclone snapshot per distinct storm SID, sorted
+    chronologically, for realistic multi-century post-depositional seafloor storm dispersal.
+    """
+    sub = tracks_df[tracks_df["season"] >= int(start_year)]
+    if sub.empty:
+        return []
+    lat_r = math.radians(lat)
+    lon_r = math.radians(lon)
+    t_lats = np.radians(sub["lat"].to_numpy(dtype=np.float64))
+    t_lons = np.radians(sub["lon"].to_numpy(dtype=np.float64))
+    dlat = t_lats - lat_r
+    dlon = t_lons - lon_r
+    a = np.sin(dlat / 2.0) ** 2 + math.cos(lat_r) * np.cos(t_lats) * (np.sin(dlon / 2.0) ** 2)
+    dist_km = 2.0 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+
+    mask = (dist_km <= max_dist_km) & (sub["wind_ms"].fillna(0.0).to_numpy() >= min_wind_ms)
+    if not np.any(mask):
+        return []
+
+    near = sub.loc[mask].copy()
+    near["_dist_km"] = dist_km[mask]
+    # Keep closest approach per storm SID
+    idx_min = near.groupby("sid", sort=False)["_dist_km"].idxmin()
+    closest = near.loc[idx_min].sort_values("iso_time")
+    return [ibtracs_row_to_cyclone(r) for _, r in closest.iterrows()]
+
+
 def summarize_site_cyclone_exposure(
     tracks_df: pd.DataFrame,
     lat: float,
@@ -664,9 +735,17 @@ def build_monthly_storm_timeseries(tracks_df: pd.DataFrame) -> pd.DataFrame:
     valid["month"] = valid["iso_time"].dt.month
     valid["year_month"] = valid["iso_time"].dt.strftime("%Y-%m")
 
-    # Standard ACE uses 6-hourly tropical/subtropical wind >= 34 kt; scale by track density
+    # Standard WMO/NOAA ACE sums V_max^2 / 10^4 strictly at 6-hourly synoptic times
+    # (00, 06, 12, 18 UTC, minute == 0) for tropical/subtropical systems (TS, SS, or NR/blank)
+    # with wind >= 34 kt — preventing 2x inflation from 3-hourly & extratropical (ET/DS) rows.
+    is_6hr = (valid["iso_time"].dt.hour % 6 == 0) & (valid["iso_time"].dt.minute == 0)
+    if "nature" in valid.columns:
+        nat = valid["nature"].fillna("").astype(str).str.strip().str.upper()
+        is_tropical = nat.isin({"TS", "SS", "NR", ""})
+    else:
+        is_tropical = pd.Series(True, index=valid.index)
     valid["ace_contrib"] = np.where(
-        valid["wind_kt"].fillna(0.0) >= 34.0,
+        is_6hr & is_tropical & (valid["wind_kt"].fillna(0.0) >= 34.0),
         (valid["wind_kt"].fillna(0.0) ** 2) / 10000.0,
         0.0,
     )
@@ -693,10 +772,12 @@ def build_monthly_storm_timeseries(tracks_df: pd.DataFrame) -> pd.DataFrame:
 
     merged = monthly_counts.merge(monthly_ace, on="year_month", how="outer")
 
-    # Build complete continuous monthly index from first to last year
+    # Build complete continuous monthly index from first month to last observed month (no future zero-padding)
     min_year = int(valid["year"].min())
-    max_year = int(valid["year"].max())
-    full_dates = pd.date_range(f"{min_year}-01-01", f"{max_year}-12-01", freq="MS")
+    max_dt = valid["iso_time"].max()
+    max_year = int(max_dt.year)
+    max_month = int(max_dt.month)
+    full_dates = pd.date_range(f"{min_year}-01-01", f"{max_year}-{max_month:02d}-01", freq="MS")
     calendar = pd.DataFrame({
         "date": full_dates.strftime("%Y-%m-%d"),
         "year_month": full_dates.strftime("%Y-%m"),

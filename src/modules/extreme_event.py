@@ -2,10 +2,15 @@
 
 from dataclasses import dataclass
 import math
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 from src.modules.current import coriolis_parameter, RHO_AIR
-from src.utils.geo import haversine_bearing_deg, haversine_distance_m
+from src.utils.geo import (
+    haversine_bearing_deg,
+    haversine_distance_m,
+    lat_lon_to_meters_offsets,
+    meters_to_lat_lon_offsets,
+)
 
 # Earth radius in kilometers
 EARTH_RADIUS_KM = 6371.0
@@ -127,3 +132,156 @@ class TropicalCyclone:
         v_total = v_rot + self.v_trans_m_s * trans_weight
 
         return u_total, v_total, pressure_hpa
+
+    def at_elapsed_hours(self, elapsed_hours: float) -> "TropicalCyclone":
+        """Advect storm eye along its translation velocity vector by ``elapsed_hours``."""
+        if elapsed_hours == 0.0 or (self.u_trans_m_s == 0.0 and self.v_trans_m_s == 0.0):
+            return self
+        dt_s = elapsed_hours * 3600.0
+        dlat, dlon = meters_to_lat_lon_offsets(
+            self.u_trans_m_s * dt_s,
+            self.v_trans_m_s * dt_s,
+            self.eye_lat,
+        )
+        return TropicalCyclone(
+            storm_name=self.storm_name,
+            year=self.year,
+            eye_lat=self.eye_lat + dlat,
+            eye_lon=self.eye_lon + dlon,
+            v_max_m_s=self.v_max_m_s,
+            p_central_hpa=self.p_central_hpa,
+            p_ambient_hpa=self.p_ambient_hpa,
+            r_max_km=self.r_max_km,
+            u_trans_m_s=self.u_trans_m_s,
+            v_trans_m_s=self.v_trans_m_s,
+            inflow_angle_deg=self.inflow_angle_deg,
+        )
+
+    def evaluate_at_time(
+        self, target_lat: float, target_lon: float, elapsed_hours: float = 0.0
+    ) -> Tuple[float, float, float]:
+        """Evaluate wind vector (u, v) and pressure at (target_lat, target_lon) at ``elapsed_hours``."""
+        return self.at_elapsed_hours(elapsed_hours).evaluate_at_point(target_lat, target_lon)
+
+
+@dataclass(frozen=True)
+class StormTrack:
+    """Time-evolving tropical cyclone track interpolated from 3h/6h NOAA IBTrACS fixes.
+
+    Each waypoint is ``(elapsed_hours_from_reference, TropicalCyclone)`` sorted in ascending
+    chronological order, with finite-difference translation velocity ``(u_trans, v_trans)``
+    computed directly from consecutive track positions.
+    """
+
+    storm_name: str
+    year: int
+    waypoints: Tuple[Tuple[float, TropicalCyclone], ...]
+    max_extrapolation_hours: float = 12.0
+
+    def snapshot_at(self, elapsed_hours: float) -> Optional[TropicalCyclone]:
+        """Return interpolated TropicalCyclone snapshot at ``elapsed_hours``, or None outside track window."""
+        if not self.waypoints:
+            return None
+        t0, c0 = self.waypoints[0]
+        t_end, c_end = self.waypoints[-1]
+
+        if elapsed_hours < t0 - self.max_extrapolation_hours or elapsed_hours > t_end + self.max_extrapolation_hours:
+            return None
+        if elapsed_hours <= t0:
+            return c0.at_elapsed_hours(elapsed_hours - t0)
+        if elapsed_hours >= t_end:
+            return c_end.at_elapsed_hours(elapsed_hours - t_end)
+
+        for idx in range(len(self.waypoints) - 1):
+            ta, ca = self.waypoints[idx]
+            tb, cb = self.waypoints[idx + 1]
+            if ta <= elapsed_hours <= tb:
+                span = max(1e-6, tb - ta)
+                w = (elapsed_hours - ta) / span
+                return TropicalCyclone(
+                    storm_name=self.storm_name,
+                    year=self.year,
+                    eye_lat=ca.eye_lat + w * (cb.eye_lat - ca.eye_lat),
+                    eye_lon=ca.eye_lon + w * (cb.eye_lon - ca.eye_lon),
+                    v_max_m_s=ca.v_max_m_s + w * (cb.v_max_m_s - ca.v_max_m_s),
+                    p_central_hpa=ca.p_central_hpa + w * (cb.p_central_hpa - ca.p_central_hpa),
+                    p_ambient_hpa=ca.p_ambient_hpa,
+                    r_max_km=ca.r_max_km + w * (cb.r_max_km - ca.r_max_km),
+                    u_trans_m_s=ca.u_trans_m_s + w * (cb.u_trans_m_s - ca.u_trans_m_s),
+                    v_trans_m_s=ca.v_trans_m_s + w * (cb.v_trans_m_s - ca.v_trans_m_s),
+                    inflow_angle_deg=ca.inflow_angle_deg,
+                )
+        return c_end
+
+    def evaluate_at_point(self, target_lat: float, target_lon: float) -> Tuple[float, float, float]:
+        """Evaluate at reference time elapsed_hours=0.0 (backward-compatible API)."""
+        return self.evaluate_at_time(target_lat, target_lon, elapsed_hours=0.0)
+
+    def evaluate_at_time(
+        self, target_lat: float, target_lon: float, elapsed_hours: float = 0.0
+    ) -> Tuple[float, float, float]:
+        """Evaluate moving storm wind vector (u, v) and pressure at (lat, lon, elapsed_hours)."""
+        snap = self.snapshot_at(elapsed_hours)
+        if snap is None:
+            return 0.0, 0.0, 1013.25
+        return snap.evaluate_at_point(target_lat, target_lon)
+
+    @property
+    def eye_lat(self) -> float:
+        snap = self.snapshot_at(0.0) or self.waypoints[0][1]
+        return snap.eye_lat
+
+    @property
+    def eye_lon(self) -> float:
+        snap = self.snapshot_at(0.0) or self.waypoints[0][1]
+        return snap.eye_lon
+
+    @property
+    def v_max_m_s(self) -> float:
+        snap = self.snapshot_at(0.0) or self.waypoints[0][1]
+        return snap.v_max_m_s
+
+    @classmethod
+    def from_snapshots(
+        cls,
+        storm_name: str,
+        year: int,
+        timed_snapshots: List[Tuple[float, TropicalCyclone]],
+    ) -> "StormTrack":
+        """Build a StormTrack with finite-difference forward translation speeds from timed fixes."""
+        ordered = sorted(timed_snapshots, key=lambda pair: pair[0])
+        n = len(ordered)
+        enriched: List[Tuple[float, TropicalCyclone]] = []
+        for i, (t_h, cyc) in enumerate(ordered):
+            u_tr, v_tr = cyc.u_trans_m_s, cyc.v_trans_m_s
+            if n >= 2 and u_tr == 0.0 and v_tr == 0.0:
+                i_prev = max(0, i - 1)
+                i_next = min(n - 1, i + 1)
+                dt_s = (ordered[i_next][0] - ordered[i_prev][0]) * 3600.0
+                if dt_s > 60.0:
+                    dx_m, dy_m = lat_lon_to_meters_offsets(
+                        ordered[i_next][1].eye_lat,
+                        ordered[i_next][1].eye_lon,
+                        ordered[i_prev][1].eye_lat,
+                        ordered[i_prev][1].eye_lon,
+                    )
+                    # Cap extreme IBTrACS track jumps to physical hurricane translation <= 22 m/s (~43 kt)
+                    u_tr = max(-22.0, min(22.0, dx_m / dt_s))
+                    v_tr = max(-22.0, min(22.0, dy_m / dt_s))
+            enriched.append((
+                t_h,
+                TropicalCyclone(
+                    storm_name=cyc.storm_name,
+                    year=cyc.year,
+                    eye_lat=cyc.eye_lat,
+                    eye_lon=cyc.eye_lon,
+                    v_max_m_s=cyc.v_max_m_s,
+                    p_central_hpa=cyc.p_central_hpa,
+                    p_ambient_hpa=cyc.p_ambient_hpa,
+                    r_max_km=cyc.r_max_km,
+                    u_trans_m_s=round(u_tr, 3),
+                    v_trans_m_s=round(v_tr, 3),
+                    inflow_angle_deg=cyc.inflow_angle_deg,
+                ),
+            ))
+        return cls(storm_name=storm_name, year=year, waypoints=tuple(enriched))

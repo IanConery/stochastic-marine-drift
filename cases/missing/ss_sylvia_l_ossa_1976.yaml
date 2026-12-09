@@ -1,0 +1,55 @@
+case_id: ss_sylvia_l_ossa_1976
+vessel_name: SS Sylvia L. Ossa (UNFOUND)
+year: 1976
+loss_date_iso: '1976-10-15'
+is_missing_target: true
+description: >-
+  590-ft Panamanian-registered bulk ore carrier (15,028 GRT) bound from Brazil
+  to Philadelphia; vanished ~140 nmi west of Bermuda on October 15, 1976 in an
+  intense extratropical gale. USCG recovered an empty lifeboat, lifejackets,
+  and an oil slick downstream; hull remains unlocated on the abyssal plain.
+sources:
+  - US Coast Guard Search & Rescue Final Report, M/V Sylvia L. Ossa (Oct 1976)
+  - Lloyd's Casualty Returns (Q4 1976)
+vessel:
+  length_m: 179.8
+  beam_m: 23.8
+  draft_m: 10.4
+  freeboard_m: 5.2
+  displacement_tonnes: 22500.0
+  superstructure_or_rig_height_m: 14.0
+  rig_solidity: 0.52
+  hull_material: steel
+  is_modern: true
+  mast_count: 0
+  rig_type: unmasted_power
+lkp:
+  lat: 32.20
+  lon: -67.50
+  location_description: ~140 nmi west of Bermuda (last radio position report Oct 14-15, 1976)
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: merchant_radio_position_report
+  spatial_std_nmi: 9.0
+  temporal_std_hours: 8.0
+  naive_radius_nmi: 45.0
+  drift_duration_hours: 14.0
+  initial_damage_fraction: 0.40
+environment:
+  u10_wind_m_s: 15.0
+  v10_wind_m_s: 7.0
+  u_ocean_current_m_s: 0.15
+  v_ocean_current_m_s: 0.06
+  wave_height_hs_m: 8.5
+  wave_period_tp_s: 11.5
+  water_depth_m: 5086.0
+  deep_current_u_m_s: 0.06
+  deep_current_v_m_s: 0.02
+downstream_evidence:
+  description: >-
+    USCG aerial sighting and recovery of empty lifeboat, lifejackets, and
+    surface oil slick ~120 nmi west of Bermuda (Oct 17, 1976)
+  lat: 32.35
+  lon: -67.10
+  hours_after_sink: 20.0
+  uncertainty_m: 9000.0

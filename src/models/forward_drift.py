@@ -16,9 +16,10 @@ from src.modules.current import (
     interpolate_current_with_depth,
 )
 from src.modules.deep_water import simulate_3d_descent
-from src.modules.extreme_event import TropicalCyclone
+from src.modules.extreme_event import StormTrack, TropicalCyclone
 from src.modules.stokes import compute_stokes_drift_vector
-from src.modules.wind import perturb_wind_vector, wind_speed_and_direction
+from src.modules.tides import evaluate_tidal_state
+from src.modules.wind import perturb_wind_vector, step_ou_process, wind_speed_and_direction
 from src.profiles.presets import SPANISH_GALLEON_1620
 from src.profiles.vessel_class import VesselProfile
 from src.utils.geo import meters_to_lat_lon_offsets
@@ -55,6 +56,9 @@ class DriftParticle:
     debris_field: Optional[DebrisField] = None
     u_current_anom: float = 0.0
     v_current_anom: float = 0.0
+    u_wind_anom: float = 0.0
+    v_wind_anom: float = 0.0
+    t_offset_hours: float = 0.0
 
     @property
     def is_terminal(self) -> bool:
@@ -72,16 +76,56 @@ class EnvironmentalConditions:
     v_ocean_current_m_s: float = -0.10
     wave_height_hs_m: float = 3.5
     wave_period_tp_s: float = 8.0
-    wave_direction_deg: float = 45.0
+    wave_direction_deg: Optional[float] = None
     water_depth_m: float = 800.0
     tide_height_m: float = 0.0
+    enable_tides: bool = False
+    tidal_epoch_offset_hours: float = 0.0
     bathymetry_source: Optional[Union[BathymetricGrid, Callable[[float, float], float]]] = None
     current_source: Optional[Union[OceanCurrentGrid, Callable[[float, float], Tuple[float, float]]]] = None
     month: Optional[int] = None
     drift_residual_corrector: Optional[Any] = None
-    active_cyclone: Optional[TropicalCyclone] = None
+    active_cyclone: Optional[Union[TropicalCyclone, StormTrack]] = None
     deep_current_u_m_s: float = 0.05
     deep_current_v_m_s: float = -0.02
+
+    @property
+    def current_includes_clim_ekman(self) -> bool:
+        """True when current_source embeds climatological Ekman transport (e.g. AOML drifters)."""
+        return bool(getattr(self.current_source, "includes_climatological_ekman", False))
+
+    def sample_water_depth(self, lat: float, lon: float) -> float:
+        """Sample local water depth in meters (<= 0 indicates dry land)."""
+        if isinstance(self.bathymetry_source, BathymetricGrid):
+            return float(self.bathymetry_source.sample_depth_bilinear(lat, lon))
+        if callable(self.bathymetry_source):
+            return float(self.bathymetry_source(lat, lon))
+        return float(self.water_depth_m)
+
+    def sample_cyclone_wind(self, lat: float, lon: float, elapsed_hours: float = 0.0) -> Tuple[float, float, float]:
+        """Evaluate active static or time-evolving tropical cyclone at (lat, lon, elapsed_hours)."""
+        if self.active_cyclone is None:
+            return 0.0, 0.0, 1013.25
+        return self.active_cyclone.evaluate_at_time(lat, lon, elapsed_hours=elapsed_hours)
+
+    def sample_eddy_std(self, lat: float, lon: float) -> Tuple[float, float]:
+        """Sample mesoscale eddy velocity std (sigma_u, sigma_v) in m/s."""
+        if isinstance(self.current_source, OceanCurrentGrid):
+            return self.current_source.sample_eddy_std(lat=lat, lon=lon, month=self.month)
+        return 0.0, 0.0
+
+    def sample_tides(self, lat: float, lon: float, elapsed_hours: float = 0.0) -> Tuple[float, float, float]:
+        """Return (tide_height_m, u_tide_m_s, v_tide_m_s) at (lat, lon, elapsed_hours)."""
+        if not self.enable_tides:
+            return self.tide_height_m, 0.0, 0.0
+        local_depth = max(0.0, self.sample_water_depth(lat, lon))
+        eta, ut, vt = evaluate_tidal_state(
+            lat=lat,
+            lon=lon,
+            water_depth_m=local_depth,
+            epoch_hours=self.tidal_epoch_offset_hours + elapsed_hours,
+        )
+        return self.tide_height_m + eta, ut, vt
 
     def sample_ocean_current(self, lat: float, lon: float) -> Tuple[float, float]:
         """Sample background ocean current (u, v) in m/s at (lat, lon)."""
@@ -120,12 +164,19 @@ class EnvironmentalConditions:
         """Sample learned residual velocity correction (du, dv) in m/s when a corrector is attached."""
         if self.drift_residual_corrector is None:
             return 0.0, 0.0
+        local_depth = max(0.0, self.sample_water_depth(lat, lon))
+        # Estimate local seafloor slope directly from BathymetricGrid when available
+        slope_deg = 0.5
+        dist_coast_km = 25.0
         if isinstance(self.bathymetry_source, BathymetricGrid):
-            local_depth = max(0.0, self.bathymetry_source.sample_depth_bilinear(lat, lon))
-        elif callable(self.bathymetry_source):
-            local_depth = max(0.0, float(self.bathymetry_source(lat, lon)))
-        else:
-            local_depth = float(self.water_depth_m)
+            d_n = self.bathymetry_source.sample_depth_bilinear(lat + 0.02, lon)
+            d_s = self.bathymetry_source.sample_depth_bilinear(lat - 0.02, lon)
+            d_e = self.bathymetry_source.sample_depth_bilinear(lat, lon + 0.02)
+            d_w = self.bathymetry_source.sample_depth_bilinear(lat, lon - 0.02)
+            dz_dy = (d_n - d_s) / (0.04 * 111320.0)
+            dz_dx = (d_e - d_w) / max(100.0, 0.04 * 111320.0 * math.cos(math.radians(lat)))
+            slope_deg = math.degrees(math.atan(math.hypot(dz_dx, dz_dy)))
+            dist_coast_km = min(400.0, max(1.0, local_depth * 0.08))
         return self.drift_residual_corrector.predict_velocity_correction(
             lat=lat,
             lon=lon,
@@ -134,6 +185,8 @@ class EnvironmentalConditions:
             v_clim=v_clim,
             is_surface_exposed=is_surface_exposed,
             water_depth_m=local_depth,
+            slope_deg=slope_deg,
+            dist_to_coast_km=dist_coast_km,
             active_cyclone_wind_ms=active_cyclone_wind_ms,
         )
 
@@ -432,6 +485,59 @@ class ForwardDriftSimulator:
             if particle.cumulative_stress > (particle.stress_threshold * 0.70):
                 particle.state = ParticleState.DERELICT_DEAD_DRIFT
 
+    def _evaluate_surface_velocity(
+        self,
+        lat: float,
+        lon: float,
+        elapsed_hours: float,
+        particle: DriftParticle,
+        env: EnvironmentalConditions,
+        u_wind_pert: float,
+        v_wind_pert: float,
+        cyc_wspd: float,
+    ) -> Tuple[float, float, float, float, float]:
+        """Compute total surface velocity (vx, vy), local (hs, tp), and tide height at (lat, lon, t)."""
+        wind_speed = math.hypot(u_wind_pert, v_wind_pert)
+        hs = env.wave_height_hs_m
+        tp = env.wave_period_tp_s
+        if env.active_cyclone is not None and wind_speed > 15.0:
+            hs = max(hs, min(14.5, 0.22 * wind_speed))
+            tp = max(tp, min(14.0, 0.26 * wind_speed))
+            _, wave_dir = wind_speed_and_direction(u_wind_pert, v_wind_pert)
+        elif env.wave_direction_deg is not None:
+            wave_dir = env.wave_direction_deg
+        else:
+            _, wave_dir = wind_speed_and_direction(u_wind_pert, v_wind_pert)
+
+        u_stokes, v_stokes = compute_stokes_drift_vector(
+            wave_height_m=hs,
+            peak_period_s=tp,
+            wave_direction_deg=wave_dir,
+        )
+
+        u_geo, v_geo = env.sample_ocean_current(lat, lon)
+        u_res, v_res = env.sample_residual_velocity(
+            lat=lat,
+            lon=lon,
+            u_clim=u_geo,
+            v_clim=v_geo,
+            is_surface_exposed=1,
+            active_cyclone_wind_ms=cyc_wspd,
+        )
+        tide_h, u_tide, v_tide = env.sample_tides(lat, lon, elapsed_hours=elapsed_hours)
+        u_curr, v_curr = compute_total_surface_drift_current(
+            u_ocean_geostrophic=u_geo + u_res + u_tide + particle.u_current_anom,
+            v_ocean_geostrophic=v_geo + v_res + v_tide + particle.v_current_anom,
+            u10_wind=u_wind_pert,
+            v10_wind=v_wind_pert,
+            latitude_deg=lat,
+            include_ekman=True,
+            current_includes_clim_ekman=env.current_includes_clim_ekman,
+        )
+
+        u_leeway, v_leeway = self._compute_leeway_vector(u_wind_pert, v_wind_pert, particle)
+        return u_curr + u_stokes + u_leeway, v_curr + v_stokes + v_leeway, hs, tp, tide_h
+
     def run(
         self,
         lkp_lat: float,
@@ -439,131 +545,137 @@ class ForwardDriftSimulator:
         total_hours: float,
         env: EnvironmentalConditions,
     ) -> ForwardSimulationResult:
-        """Execute ensemble Monte Carlo simulation forward in time.
-
-        Args:
-            lkp_lat: Initial Last Known Position latitude.
-            lkp_lon: Initial Last Known Position longitude.
-            total_hours: Total simulation duration in hours.
-            env: Environmental forcing conditions (static or dynamic callbacks).
-
-        Returns:
-            ForwardSimulationResult instance.
-        """
+        """Execute ensemble Monte Carlo simulation forward in time using RK2 midpoint integration."""
         particles = self._initialize_particles(lkp_lat, lkp_lon)
-        if isinstance(env.current_source, OceanCurrentGrid):
-            for p in particles:
-                _, _, eu, ev = env.sample_ocean_current_with_error(p.lat, p.lon)
-                sig_u = min(0.20, max(0.01, eu))
-                sig_v = min(0.20, max(0.01, ev))
+        for p in particles:
+            if self.prior is not None and isinstance(env.active_cyclone, StormTrack):
+                p.t_offset_hours = self.prior.sample_temporal_offset_hours(
+                    rng=self.rng,
+                    max_abs_hours=max(0.5, 0.25 * total_hours),
+                )
+            if isinstance(env.current_source, OceanCurrentGrid):
+                sig_u, sig_v = env.sample_eddy_std(p.lat, p.lon)
                 p.u_current_anom = float(self.rng.normal(0.0, sig_u))
                 p.v_current_anom = float(self.rng.normal(0.0, sig_v))
 
         total_seconds = total_hours * 3600.0
         num_steps = int(total_seconds / self.dt_seconds)
+        ou_tau_s = 3.0 * 3600.0  # 3-hour synoptic/mesoscale correlation timescale
 
         for step in range(num_steps):
             current_t = step * self.dt_seconds
+            elapsed_h_base = current_t / 3600.0
 
             for p in particles:
                 if p.is_terminal:
                     continue
 
-                # 1. Environmental Winds & Hurricane Check
+                t_h = elapsed_h_base + p.t_offset_hours
+
+                # Advance temporally correlated OU eddy current anomaly
+                if isinstance(env.current_source, OceanCurrentGrid):
+                    sig_u, sig_v = env.sample_eddy_std(p.lat, p.lon)
+                    p.u_current_anom = step_ou_process(p.u_current_anom, self.dt_seconds, ou_tau_s, sig_u, rng=self.rng)
+                    p.v_current_anom = step_ou_process(p.v_current_anom, self.dt_seconds, ou_tau_s, sig_v, rng=self.rng)
+
+                # 1. Environmental Winds & Moving Hurricane Evaluation
                 u_wind = env.u10_wind_m_s
                 v_wind = env.v10_wind_m_s
                 cyc_wspd = 0.0
                 if env.active_cyclone is not None:
-                    u_cyc, v_cyc, _ = env.active_cyclone.evaluate_at_point(p.lat, p.lon)
+                    u_cyc, v_cyc, _ = env.sample_cyclone_wind(p.lat, p.lon, elapsed_hours=t_h)
                     cyc_wspd = math.hypot(u_cyc, v_cyc)
                     u_wind += u_cyc
                     v_wind += v_cyc
 
-                # Apply stochastic Weibull gust turbulence
+                # Correlated synoptic wind anomaly + Weibull gust turbulence
+                base_wspd = math.hypot(u_wind, v_wind)
+                if base_wspd > 1.0:
+                    w_sig = min(3.5, 0.08 * base_wspd)
+                    p.u_wind_anom = step_ou_process(p.u_wind_anom, self.dt_seconds, ou_tau_s, w_sig, rng=self.rng)
+                    p.v_wind_anom = step_ou_process(p.v_wind_anom, self.dt_seconds, ou_tau_s, w_sig, rng=self.rng)
+
                 u_wind_pert, v_wind_pert = perturb_wind_vector(
-                    u10=u_wind,
-                    v10=v_wind,
+                    u10=u_wind + p.u_wind_anom,
+                    v10=v_wind + p.v_wind_anom,
+                    turbulence_intensity=0.10,
                     rng=self.rng,
                 )
                 wind_speed = math.hypot(u_wind_pert, v_wind_pert)
 
-                # 2. Waves and Stokes Drift (dynamically amplify sea state under active tropical cyclone)
-                hs = env.wave_height_hs_m
-                tp = env.wave_period_tp_s
-                wave_dir = env.wave_direction_deg
-                if env.active_cyclone is not None and wind_speed > 15.0:
-                    # Fetch-limited cyclonic sea state scaling (Young 1988 approximation)
-                    hs = max(hs, min(14.5, 0.22 * wind_speed))
-                    tp = max(tp, min(14.0, 0.26 * wind_speed))
-                    _, wave_dir = wind_speed_and_direction(u_wind_pert, v_wind_pert)
-                u_stokes, v_stokes = compute_stokes_drift_vector(
-                    wave_height_m=hs,
-                    peak_period_s=tp,
-                    wave_direction_deg=wave_dir,
-                )
-
-                # 3. Surface Currents, Learned Residual Velocity & Ekman Deflection
-                u_geo, v_geo = env.sample_ocean_current(p.lat, p.lon)
-                u_res, v_res = env.sample_residual_velocity(
-                    lat=p.lat,
-                    lon=p.lon,
-                    u_clim=u_geo,
-                    v_clim=v_geo,
-                    is_surface_exposed=1,
-                    active_cyclone_wind_ms=cyc_wspd,
-                )
-                u_curr, v_curr = compute_total_surface_drift_current(
-                    u_ocean_geostrophic=u_geo + u_res + p.u_current_anom,
-                    v_ocean_geostrophic=v_geo + v_res + p.v_current_anom,
-                    u10_wind=u_wind_pert,
-                    v10_wind=v_wind_pert,
-                    latitude_deg=p.lat,
-                    include_ekman=True,
-                )
-
-                # 4. Leeway Drift & Jibe Switching
-                # Jibe check: P(jibe) = 1 - exp(-lambda * dt)
+                # 2. Stochastic Jibe Switching
                 jibe_rate = self.profile.jibe_probability_per_hour / 3600.0
                 if self.rng.random() < (1.0 - math.exp(-jibe_rate * self.dt_seconds)):
                     p.jibe_sign *= -1
 
-                u_leeway, v_leeway = self._compute_leeway_vector(u_wind_pert, v_wind_pert, p)
-
-                # 5. Total Particle Velocity & Spatial Step
-                v_total_x = u_curr + u_stokes + u_leeway
-                v_total_y = v_curr + v_stokes + v_leeway
-
-                dx_m = v_total_x * self.dt_seconds
-                dy_m = v_total_y * self.dt_seconds
-
-                d_lat, d_lon = meters_to_lat_lon_offsets(dx_m, dy_m, p.lat)
-                p.lat += d_lat
-                p.lon += d_lon
-                p.trajectory.append((current_t + self.dt_seconds, p.lat, p.lon))
-
-                # 6. Bathymetric Reef Collision Check
-                bathymetry_source = env.bathymetry_source if env.bathymetry_source is not None else env.water_depth_m
-                grounding_event = check_particle_grounding(
-                    lat=p.lat,
-                    lon=p.lon,
-                    vessel_draft_m=self.profile.draft_meters,
-                    bathymetry_source=bathymetry_source,
-                    tide_height_m=env.tide_height_m,
-                    wave_height_m=hs,
-                    timestamp_s=current_t + self.dt_seconds,
+                # 3. RK2 (Midpoint) Spatial Step
+                vx1, vy1, hs, tp, tide_h = self._evaluate_surface_velocity(
+                    p.lat, p.lon, t_h, p, env, u_wind_pert, v_wind_pert, cyc_wspd
                 )
+                mid_dlat, mid_dlon = meters_to_lat_lon_offsets(
+                    0.5 * vx1 * self.dt_seconds, 0.5 * vy1 * self.dt_seconds, p.lat
+                )
+                mid_lat = p.lat + mid_dlat
+                mid_lon = p.lon + mid_dlon
 
-                if grounding_event.is_grounded:
-                    p.state = ParticleState.GROUNDED_ON_REEF
-                    p.terminal_info = {
-                        "cause": grounding_event.cause,
-                        "water_depth_m": grounding_event.water_depth_m,
-                        "effective_depth_m": grounding_event.effective_depth_m,
-                        "time_hours": round((current_t + self.dt_seconds) / 3600.0, 2),
-                    }
+                t_mid_h = t_h + 0.5 * (self.dt_seconds / 3600.0)
+                if env.active_cyclone is not None:
+                    u_cm, v_cm, _ = env.sample_cyclone_wind(mid_lat, mid_lon, elapsed_hours=t_mid_h)
+                    u_wm_pert = u_wind_pert + (u_cm - (u_wind - env.u10_wind_m_s))
+                    v_wm_pert = v_wind_pert + (v_cm - (v_wind - env.v10_wind_m_s))
+                    cyc_wspd_mid = math.hypot(u_cm, v_cm)
+                else:
+                    u_wm_pert, v_wm_pert, cyc_wspd_mid = u_wind_pert, v_wind_pert, cyc_wspd
+
+                vx_mid, vy_mid, hs_mid, tp_mid, tide_h_mid = self._evaluate_surface_velocity(
+                    mid_lat, mid_lon, t_mid_h, p, env, u_wm_pert, v_wm_pert, cyc_wspd_mid
+                )
+                hs, tp, tide_h = hs_mid, tp_mid, tide_h_mid
+
+                dx_m = vx_mid * self.dt_seconds
+                dy_m = vy_mid * self.dt_seconds
+                d_lat, d_lon = meters_to_lat_lon_offsets(dx_m, dy_m, p.lat)
+                next_lat = p.lat + d_lat
+                next_lon = p.lon + d_lon
+
+                # 4. Sub-step Bathymetric Reef Collision Check (prevents jumping narrow reefs)
+                bathymetry_source = env.bathymetry_source if env.bathymetry_source is not None else env.water_depth_m
+                grounding_event = None
+                for frac in (0.5, 1.0):
+                    chk_lat = p.lat + frac * d_lat
+                    chk_lon = p.lon + frac * d_lon
+                    ge = check_particle_grounding(
+                        lat=chk_lat,
+                        lon=chk_lon,
+                        vessel_draft_m=self.profile.draft_meters,
+                        bathymetry_source=bathymetry_source,
+                        tide_height_m=tide_h,
+                        wave_height_m=hs,
+                        timestamp_s=current_t + frac * self.dt_seconds,
+                    )
+                    grounding_event = ge
+                    if ge.is_grounded:
+                        p.lat = chk_lat
+                        p.lon = chk_lon
+                        p.trajectory.append((current_t + frac * self.dt_seconds, p.lat, p.lon))
+                        p.state = ParticleState.GROUNDED_ON_REEF
+                        p.terminal_info = {
+                            "cause": ge.cause,
+                            "water_depth_m": ge.water_depth_m,
+                            "effective_depth_m": ge.effective_depth_m,
+                            "time_hours": round((current_t + frac * self.dt_seconds) / 3600.0, 2),
+                        }
+                        break
+
+                if p.state == ParticleState.GROUNDED_ON_REEF:
                     continue
 
-                # 7. Dynamic Hull Stress Accumulation & Crew State Machine
+                p.lat = next_lat
+                p.lon = next_lon
+                p.trajectory.append((current_t + self.dt_seconds, p.lat, p.lon))
+                assert grounding_event is not None
+
+                # 5. Dynamic Hull Stress Accumulation & Crew State Machine
                 wave_steepness = (2.0 * math.pi * hs) / max(1.0, 9.80665 * (tp**2))
                 stress_rate = (
                     (wind_speed / 15.0) ** 1.5
@@ -574,11 +686,10 @@ class ForwardDriftSimulator:
                 p.cumulative_stress += stress_rate * (self.dt_seconds / 3600.0)
                 self._update_crew_state_machine(p, wind_speed, hs, current_t)
 
-                # 8. Foundering Check: Dynamic Survival Model or Structural Stress Threshold
+                # 6. Foundering Check: Dynamic Survival Model or Structural Stress Threshold
                 should_founder = False
                 if self.survival_model is not None:
                     macro_val = getattr(self.profile.macro_archetype, "value", str(self.profile.macro_archetype))
-                    # Scale profile freeboard relative to baseline buoyancy (0.35) so jettisoning cargo raises freeboard
                     effective_freeboard = self.profile.freeboard_meters * (p.buoyancy_factor / 0.35)
                     step_hazard = self.survival_model.predict_instantaneous_hazard(
                         hs_m=hs,
@@ -590,9 +701,6 @@ class ForwardDriftSimulator:
                         macro_archetype=macro_val,
                         dt_seconds=self.dt_seconds,
                     )
-                    # Progressive flooding gate aligned with crew state machine (water ingress exceeds
-                    # pumps above 45% structural stress): intact hulls resist premature memoryless
-                    # foundering while flooded hulls ramp smoothly to full CoxPH hazard.
                     damage_frac = min(1.0, max(0.0, p.cumulative_stress / max(1.0, p.stress_threshold)))
                     flood_gate = ((damage_frac - 0.45) / 0.55) ** 2 if damage_frac > 0.45 else 0.0
                     effective_hazard = step_hazard * flood_gate
@@ -607,7 +715,7 @@ class ForwardDriftSimulator:
                     p.state = ParticleState.FOUNDERED
                     water_depth = grounding_event.water_depth_m
 
-                    # Execute 3D water column descent down to seafloor
+                    # Execute 3D water column descent down to seafloor (with symmetric stochastic glide)
                     if env.current_source is not None:
                         u_sps_surf, v_sps_surf = env.sample_ocean_current(p.lat, p.lon)
                         u_sps_surf += p.u_current_anom
@@ -631,12 +739,14 @@ class ForwardDriftSimulator:
                         def _descent_current_fn(_x: float, _y: float, _z: float) -> Tuple[float, float]:
                             return env.deep_current_u_m_s, env.deep_current_v_m_s
 
+                    glide_hdg = float(self.rng.uniform(0.0, 360.0)) if self.profile.glide_ratio > 0.0 else None
                     final_x_m, final_y_m, descent_time_s, _ = simulate_3d_descent(
                         sps_x_m=0.0,
                         sps_y_m=0.0,
                         seafloor_depth_m=max(10.0, water_depth),
                         profile=self.profile,
                         current_field_fn=_descent_current_fn,
+                        glide_heading_deg=glide_hdg,
                     )
 
                     d_seafloor_lat, d_seafloor_lon = meters_to_lat_lon_offsets(final_x_m, final_y_m, p.lat)

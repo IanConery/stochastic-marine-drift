@@ -147,11 +147,12 @@ def test_geojson_export():
     assert "Point" in feature_types
 
 
-def test_train_convoy_gnn():
-    """Verify training ConvoyBreakdownGNN converges and saves model weights."""
-    evaluator = ConvoyCohesionEvaluator()
-    losses = train_convoy_gnn(evaluator, epochs=15, lr=0.02)
+def test_train_convoy_gnn(tmp_path):
+    """Verify training ConvoyBreakdownGNN converges and saves weights to an isolated path."""
+    out_weights = str(tmp_path / "convoy_gnn_test.pt")
+    evaluator = ConvoyCohesionEvaluator(weights_path=None)
+    losses = train_convoy_gnn(evaluator, epochs=15, lr=0.02, save_path=out_weights)
 
     assert len(losses) == 15
     assert losses[-1] < losses[0]
-    assert os.path.exists("data/processed/convoy_gnn.pt")
+    assert os.path.exists(out_weights)

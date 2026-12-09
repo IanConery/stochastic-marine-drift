@@ -1,0 +1,46 @@
+case_id: hms_atalanta_1880
+vessel_name: HMS Atalanta (UNFOUND)
+year: 1880
+loss_date_iso: '1880-02-02'
+is_missing_target: true
+description: >-
+  Royal Navy 26-gun sailing training frigate (ex-HMS Juno, 923 tons burthen)
+  that departed Bermuda on January 31, 1880 bound for Falmouth with 281 hands
+  and vanished in severe February North Atlantic winter gales.
+sources:
+  - British Admiralty Committee of Inquiry on the Loss of HMS Atalanta (1880)
+  - Cleaned Wikipedia casualty corpus (clean_shipwrecks.csv)
+vessel:
+  length_m: 40.0
+  beam_m: 12.2
+  draft_m: 5.5
+  freeboard_m: 3.8
+  displacement_tonnes: 1050.0
+  superstructure_or_rig_height_m: 30.0
+  rig_solidity: 0.26
+  hull_material: wood
+  is_modern: false
+  mast_count: 3
+  rig_type: square
+lkp:
+  lat: 32.55
+  lon: -64.40
+  location_description: NE departure track off St. George's, Bermuda (Jan 31 - Feb 2, 1880)
+  anchor_type: lkp
+  credibility_tier: 3
+  provenance_type: admiralty_departure_log
+  spatial_std_nmi: 12.0
+  temporal_std_hours: 18.0
+  naive_radius_nmi: 55.0
+  drift_duration_hours: 18.0
+  initial_damage_fraction: 0.30
+environment:
+  u10_wind_m_s: 16.0
+  v10_wind_m_s: 9.0
+  u_ocean_current_m_s: 0.12
+  v_ocean_current_m_s: 0.08
+  wave_height_hs_m: 8.0
+  wave_period_tp_s: 11.0
+  water_depth_m: 3060.0
+  deep_current_u_m_s: 0.05
+  deep_current_v_m_s: 0.02

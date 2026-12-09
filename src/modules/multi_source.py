@@ -12,6 +12,7 @@ Combines 5 authoritative public shipwreck registries across the Caribbean & West
 
 from collections import defaultdict
 import math
+import random
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import urllib.parse
@@ -51,12 +52,143 @@ ENC_SCALE_PRIORITY: Dict[str, int] = {
     "general": 3,
 }
 
-# Verified non-vessel offshore structures / districts to exclude from Wikipedia & external catalogs
+# Verified non-vessel offshore structures / districts / spill incidents to exclude
 NON_VESSEL_TITLES: Set[str] = {
     "Thunder Horse PDQ",
     "Deepwater Horizon",
     "Mansfield Cut Underwater Archeological District",
+    "2010 Port Arthur oil spill",
 }
+
+NATIONALITY_MAP: Dict[str, str] = {
+    "united states": "United States",
+    "american": "United States",
+    "us": "United States",
+    "u.s.": "United States",
+    "united kingdom": "United Kingdom",
+    "british": "United Kingdom",
+    "england": "United Kingdom",
+    "english": "United Kingdom",
+    "kingdom of england": "United Kingdom",
+    "royal navy": "United Kingdom",
+    "great britain": "United Kingdom",
+    "spain": "Spain",
+    "spanish": "Spain",
+    "france": "France",
+    "french": "France",
+    "germany": "Germany",
+    "german": "Germany",
+    "confederate states of america": "Confederate States",
+    "confederate states": "Confederate States",
+    "panama": "Panama",
+    "panamanian": "Panama",
+    "mexico": "Mexico",
+    "mexican": "Mexico",
+    "canada": "Canada",
+    "canadian": "Canada",
+    "norway": "Norway",
+    "norwegian": "Norway",
+    "venezuela": "Venezuela",
+    "venezuelan": "Venezuela",
+    "colombia": "Colombia",
+    "colombian": "Colombia",
+    "dutch": "Netherlands",
+    "netherlands": "Netherlands",
+    "greek": "Greece",
+    "greece": "Greece",
+    "denmark": "Denmark",
+    "danish west indies": "Denmark",
+    "yugoslav": "Yugoslavia",
+    "indian": "India",
+    "haiti": "Haiti",
+    "bahamas": "Bahamas",
+    "republic of texas": "Republic of Texas",
+    "dominican republic": "Dominican Republic",
+    "saint kitts and nevis": "Saint Kitts and Nevis",
+    "cuba": "Cuba",
+    "lebanon": "Lebanon",
+    "antigua and barbuda": "Antigua and Barbuda",
+    "latvia": "Latvia",
+    "marshall islands": "Marshall Islands",
+    "south africa": "South Africa",
+    "nicaragua": "Nicaragua",
+    "italy": "Italy",
+    "poland": "Poland",
+    "liberia": "Liberia",
+    "honduras": "Honduras",
+    "saint vincent and the grenadines": "Saint Vincent and the Grenadines",
+    "grenada": "Grenada",
+    "japan": "Japan",
+    "singapore": "Singapore",
+    "russia": "Russia",
+}
+
+MAJOR_NATIONALITY_GROUPS: Set[str] = {
+    "United States",
+    "United Kingdom",
+    "Spain",
+    "France",
+    "Germany",
+    "Confederate States",
+    "Netherlands",
+    "Panama",
+    "Norway",
+    "Canada",
+}
+
+
+def canonicalize_nationality(raw: Optional[str]) -> str:
+    """Normalize raw archival nationality labels into canonical country names."""
+    if not raw or not str(raw).strip():
+        return "Unknown"
+    low = str(raw).strip().lower()
+    if low in ("unknown", "none", "null", "n/a", "unidentified"):
+        return "Unknown"
+    if low in NATIONALITY_MAP:
+        return NATIONALITY_MAP[low]
+    for key, canon in NATIONALITY_MAP.items():
+        if key in low:
+            return canon
+    return str(raw).strip().title()
+
+
+def classify_era(year: Optional[int]) -> str:
+    """Assign canonical historical maritime era bucket from loss year."""
+    if year is None:
+        return "unknown"
+    try:
+        yr = int(year)
+    except (TypeError, ValueError):
+        return "unknown"
+    if yr < 1700:
+        return "colonial_sail"
+    if yr < 1815:
+        return "age_of_sail"
+    if yr < 1914:
+        return "steam_transition"
+    if yr < 1946:
+        return "world_wars"
+    return "modern"
+
+
+def assign_stratified_partitions(
+    records: List[Dict[str, Any]],
+    train_ratio: float = 0.75,
+    seed: int = 42,
+) -> None:
+    """Deterministically assign 75/25 stratified train/test partitions by (macro_archetype, casualty_fate)."""
+    rng = random.Random(seed)
+    strata: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for rec in records:
+        key = (str(rec.get("macro_archetype") or "unknown"), str(rec.get("casualty_fate") or "unknown"))
+        strata[key].append(rec)
+    for group in strata.values():
+        rng.shuffle(group)
+        n_train = max(1, int(round(len(group) * train_ratio))) if len(group) > 1 else 1
+        for rec in group[:n_train]:
+            rec["partition"] = "train"
+        for rec in group[n_train:]:
+            rec["partition"] = "test"
 
 _NAME_PREFIX_RE = re.compile(
     r"^(?:u\.?s\.?s\.?|h\.?m\.?s\.?|h\.?m\.?c\.?s\.?|s\.?s\.?|r\.?m\.?s\.?|m\.?v\.?|m\.?s\.?|"
@@ -276,21 +408,26 @@ def is_specific_vessel_name(norm_name: str, allow_single_word: bool = False) -> 
 
 def classify_caribbean_subbasin(lat: float, lon: float) -> str:
     """Assign an interpretable Caribbean / Western Atlantic geographic sub-basin from (lat, lon)."""
-    if lon <= -83.0 and lat >= 21.5:
+    # Gulf of Mexico (including Campeche Bay / Veracruz down to 18.0N west of Yucatan)
+    if (lon <= -83.0 and lat >= 21.5) or (lon <= -89.5 and lat >= 18.0):
         return "Gulf of Mexico"
     if 23.0 <= lat <= 27.5 and -83.0 < lon <= -79.2:
         return "Florida Straits & Keys"
-    if lat > 27.5 and lon > -83.0 and lon <= -74.0:
+    if lat > 27.5 and -83.0 < lon <= -74.0:
         return "Southeast US Atlantic"
+    # Greater Antilles (Cuba, Jamaica, Hispaniola) evaluated before Bahamas to protect Eastern Cuba
+    if 17.5 <= lat <= 21.8 and -85.0 <= lon <= -68.0:
+        return "Greater Antilles"
+    if 21.8 < lat <= 23.2 and -85.0 <= lon <= -79.2:
+        return "Greater Antilles"
     if 20.5 <= lat <= 27.8 and -79.2 < lon <= -70.5:
         return "Bahamas & Turks/Caicos"
-    if 17.5 <= lat <= 23.5 and -85.0 <= lon <= -68.0:
-        return "Greater Antilles"
-    if 17.3 <= lat <= 19.2 and -68.0 < lon <= -64.0:
+    if 17.3 <= lat <= 19.8 and -68.0 < lon <= -64.0:
         return "Puerto Rico & Virgin Islands"
     if 9.5 <= lat < 19.5 and lon > -64.0:
         return "Lesser Antilles"
-    if lat > 27.8 and lon > -74.0:
+    # Open Western Atlantic & Bermuda (including Sargasso Sea east of Bahamas)
+    if (lat > 27.8 and lon > -74.0) or (lat >= 20.5 and lon > -70.5):
         return "Bermuda & Open Atlantic"
     return "Western & Southern Caribbean"
 
@@ -397,7 +534,7 @@ def _extract_awois_cause(history: str) -> Optional[str]:
     if re.search(r"\b(?:COLLISION|COLLIDED|RAMMED)\b", history, re.I):
         return "collision"
     if re.search(r"\b(?:GROUNDED|STRANDED|AGROUND)\b", history, re.I):
-        return "grounding"
+        return "reef_navigation"
     return None
 
 

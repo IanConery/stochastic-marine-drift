@@ -762,7 +762,9 @@ class HistoricalBenchmarkRunner:
         use_real_ibtracs: bool = True,
         use_real_currents: bool = True,
         use_survival_model: bool = True,
-        use_drift_residual: bool = True,
+        use_drift_residual: bool = False,
+        use_inverse_check: bool = True,
+        enable_tides: bool = True,
         run_pinn_check: bool = True,
     ) -> None:
         self.num_particles = num_particles
@@ -775,6 +777,8 @@ class HistoricalBenchmarkRunner:
             use_real_currents=use_real_currents,
             use_survival_model=use_survival_model,
             use_drift_residual=use_drift_residual,
+            use_inverse_check=use_inverse_check,
+            enable_tides=enable_tides,
             run_pinn_check=run_pinn_check,
         )
 
@@ -865,9 +869,25 @@ class HistoricalBenchmarkRunner:
             search_area_reduction_pct=sar_pct,
         )
 
-        # Post-depositional secondary storm dispersal
+        # Post-depositional multi-century storm dispersal using real 1851-2026 IBTrACS chronology
+        from src.models.bidirectional_search import get_cached_ibtracs
+        from src.modules.data_loaders import extract_site_storm_chronology
+
         post_model = PostDepositionalDispersalModel()
-        storms_chrono = [target.historical_storm] if target.historical_storm else []
+        storms_chrono: List[TropicalCyclone] = []
+        if target.historical_storm is not None:
+            storms_chrono.append(target.historical_storm)
+        tracks_df = get_cached_ibtracs()
+        if tracks_df is not None and not tracks_df.empty:
+            ibtracs_chrono = extract_site_storm_chronology(
+                tracks_df=tracks_df,
+                lat=c_lat,
+                lon=c_lon,
+                start_year=max(target.year, 1851),
+                max_dist_km=150.0,
+                min_wind_ms=33.0,
+            )
+            storms_chrono.extend(ibtracs_chrono)
         post_site = post_model.simulate_storm_chronology(
             initial_touchdown_lat=c_lat,
             initial_touchdown_lon=c_lon,
@@ -1005,34 +1025,64 @@ class HistoricalBenchmarkRunner:
                 },
             })
 
-            # 5. Narrowed 95% Search Area Bounding Polygon
+            # 5. True Non-Rectangular 50%, 80%, and 95% HPD Search Contour Polygons
+            emitted_hpd = False
             if bi is not None and bi.kde_closure is not None:
-                la0, la1, lo0, lo1 = bi.kde_closure.contour_95_bbox
-            else:
-                la0, la1 = float(np.percentile(res.seafloor_lats, 2.5)), float(np.percentile(res.seafloor_lats, 97.5))
-                lo0, lo1 = float(np.percentile(res.seafloor_lons, 2.5)), float(np.percentile(res.seafloor_lons, 97.5))
-
-            features.append({
-                "type": "Feature",
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[
-                        [round(lo0, 6), round(la0, 6)],
-                        [round(lo1, 6), round(la0, 6)],
-                        [round(lo1, 6), round(la1, 6)],
-                        [round(lo0, 6), round(la1, 6)],
-                        [round(lo0, 6), round(la0, 6)],
-                    ]],
-                },
-                "properties": {
-                    "case_key": key,
-                    "wreck_name": t.name,
-                    "year": t.year,
-                    "feature_type": "search_contour_95_polygon",
-                    "area_95_km2": m.model_search_area_95_km2,
-                    "search_area_reduction_pct": m.search_area_reduction_pct,
-                },
-            })
+                for lvl_label, area_val, rings in (
+                    ("95", bi.kde_closure.area_95_km2, bi.kde_closure.contour_95_polygons),
+                    ("80", bi.kde_closure.area_80_km2, bi.kde_closure.contour_80_polygons),
+                    ("50", bi.kde_closure.area_50_km2, bi.kde_closure.contour_50_polygons),
+                ):
+                    if rings:
+                        if lvl_label == "95":
+                            emitted_hpd = True
+                        geom = (
+                            {"type": "Polygon", "coordinates": [rings[0]]}
+                            if len(rings) == 1
+                            else {"type": "MultiPolygon", "coordinates": [[r] for r in rings]}
+                        )
+                        features.append({
+                            "type": "Feature",
+                            "geometry": geom,
+                            "properties": {
+                                "case_key": key,
+                                "wreck_name": t.name,
+                                "year": t.year,
+                                "feature_type": f"search_contour_{lvl_label}_polygon",
+                                "hpd_level": int(lvl_label),
+                                "area_km2": area_val,
+                                "area_95_km2": m.model_search_area_95_km2,
+                                "search_area_reduction_pct": m.search_area_reduction_pct,
+                            },
+                        })
+            if not emitted_hpd:
+                if bi is not None and bi.kde_closure is not None:
+                    la0, la1, lo0, lo1 = bi.kde_closure.contour_95_bbox
+                else:
+                    la0, la1 = float(np.percentile(res.seafloor_lats, 2.5)), float(np.percentile(res.seafloor_lats, 97.5))
+                    lo0, lo1 = float(np.percentile(res.seafloor_lons, 2.5)), float(np.percentile(res.seafloor_lons, 97.5))
+                features.append({
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[
+                            [round(lo0, 6), round(la0, 6)],
+                            [round(lo1, 6), round(la0, 6)],
+                            [round(lo1, 6), round(la1, 6)],
+                            [round(lo0, 6), round(la1, 6)],
+                            [round(lo0, 6), round(la0, 6)],
+                        ]],
+                    },
+                    "properties": {
+                        "case_key": key,
+                        "wreck_name": t.name,
+                        "year": t.year,
+                        "feature_type": "search_contour_95_polygon",
+                        "hpd_level": 95,
+                        "area_95_km2": m.model_search_area_95_km2,
+                        "search_area_reduction_pct": m.search_area_reduction_pct,
+                    },
+                })
 
             # 6. Post-depositional site formation features
             if res.post_depositional_site is not None:

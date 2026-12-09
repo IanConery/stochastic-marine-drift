@@ -37,6 +37,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     # Drift Residual Corrector
     "DriftResidualCorrector": ("src.models.drift_residual", "DriftResidualCorrector"),
     "train_and_save_drift_residual_corrector": ("src.models.drift_residual", "train_and_save_drift_residual_corrector"),
+    # Paired-Wreck Inverse Backtracker
+    "InverseBacktrackModel": ("src.models.inverse_backtracker", "InverseBacktrackModel"),
+    "PairedFoundWreck": ("src.models.inverse_backtracker", "PairedFoundWreck"),
+    "load_paired_found_wrecks": ("src.models.inverse_backtracker", "load_paired_found_wrecks"),
+    "train_and_save_inverse_backtracker": ("src.models.inverse_backtracker", "train_and_save_inverse_backtracker"),
     # Convoy GNN
     "ConvoyBreakdownGNN": ("src.models.convoy_gnn", "ConvoyBreakdownGNN"),
     "ConvoyCohesionEvaluator": ("src.models.convoy_gnn", "ConvoyCohesionEvaluator"),

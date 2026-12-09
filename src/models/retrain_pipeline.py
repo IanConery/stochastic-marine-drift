@@ -130,10 +130,11 @@ def _derive_physical_sea_state(
         else:
             wind = 19.0
 
-    # Young (1988) fetch-limited sea state scaling (reduced fetch inside sheltered bays/roadsteads)
+    # Young (1988) fetch-limited sea state scaling (reduced fetch inside sheltered bays/roadsteads).
+    # T_p ~ 4.4 * H_s^0.42 so wave steepness increases physically with storm wind (never inverting).
     fetch_factor = 0.55 if exposure == "sheltered_topographic" else 1.0
     hs = max(0.8, min(14.0, 0.20 * wind * fetch_factor))
-    tp = max(3.5, min(14.0, 0.25 * wind * (0.85 + 0.15 * fetch_factor)))
+    tp = max(3.8, min(15.0, 4.4 * (hs ** 0.42) * (0.90 + 0.10 * fetch_factor)))
     wave_steepness = (2.0 * math.pi * hs) / (9.80665 * (tp**2))
     return wind, hs, tp, wave_steepness, used_real
 
@@ -337,9 +338,12 @@ def retrain_models(
     foundering_model.save(foundering_out)
     logger.info(f"Saved retrained foundering model to {foundering_out}")
 
-    # 3. Retrain ConvoyBreakdownGNN on real NOAA IBTrACS hurricane crossings + corridor wreck density
+    # 3. Retrain ConvoyBreakdownGNN cleanly from scratch on real NOAA IBTrACS crossings
     logger.info("Retraining ConvoyBreakdownGNN on real NOAA IBTrACS storm crossings...")
-    evaluator = ConvoyCohesionEvaluator(geojson_path="data/networks/caribbean_convoy_routes.geojson")
+    evaluator = ConvoyCohesionEvaluator(
+        geojson_path="data/networks/caribbean_convoy_routes.geojson",
+        weights_path=None,
+    )
     loss_history = train_convoy_gnn(evaluator, epochs=25, lr=0.015, save_path=gnn_out)
     final_gnn_loss = float(loss_history[-1])
     gnn_val_loss = float(getattr(evaluator, "last_val_loss", final_gnn_loss))
@@ -487,6 +491,24 @@ def retrain_models(
             "Saved climatological drift residual corrector -> %s (holdout R2=%.4f)",
             resid_out,
             resid_model.metrics.get("holdout_corrected_r2", 0.0),
+        )
+
+    # Train & persist paired-wreck InverseBacktrackModel (universal windage/weight transfer)
+    from src.models.inverse_backtracker import (
+        DEFAULT_INVERSE_MODEL_PATH,
+        DEFAULT_PAIRED_WRECKS_PATH,
+        train_and_save_inverse_backtracker,
+    )
+
+    paired_path = resolve_data_path(DEFAULT_PAIRED_WRECKS_PATH)
+    if paired_path.exists():
+        inv_out = os.path.join(os.path.dirname(os.path.abspath(foundering_out)), os.path.basename(DEFAULT_INVERSE_MODEL_PATH))
+        inv_model = train_and_save_inverse_backtracker(paired_json=paired_path, output_path=inv_out)
+        logger.info(
+            "Saved paired-wreck InverseBacktrackModel -> %s (LOOCV=%.2f km, modern->historical=%.2f km)",
+            inv_out,
+            inv_model.metrics.get("lkp_loocv_mean_err_km", 0.0),
+            inv_model.metrics.get("modern_to_historical_err_km", 0.0),
         )
 
     logger.info("=== Supervised Retraining Evaluation Summary ===")

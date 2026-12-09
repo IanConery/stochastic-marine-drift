@@ -73,15 +73,41 @@ def sample_weibull_turbulence(
         raise ValueError(f"weibull_shape must be positive, got {weibull_shape}")
 
     gen = rng if rng is not None else np.random.default_rng()
-    # Scipy/Numpy weibull samples from standard 1-parameter Weibull (scale=1)
-    # E[X] = Gamma(1 + 1/k)
-    raw_sample = gen.weibull(weibull_shape)
+    # Standard 1-parameter Weibull (scale=1):
+    #   E[X] = Gamma(1 + 1/k),  Var[X] = Gamma(1 + 2/k) - E[X]^2
+    # Standardize (X / E[X] - 1) by its exact CV so E[multiplier] == 1.0 and
+    # Std[multiplier] == turbulence_intensity.
+    raw_sample = float(gen.weibull(weibull_shape))
     gamma_mean = math.gamma(1.0 + (1.0 / weibull_shape))
-    normalized_sample = raw_sample / gamma_mean
+    gamma_m2 = math.gamma(1.0 + (2.0 / weibull_shape))
+    cv_weibull = math.sqrt(max(1e-9, (gamma_m2 / (gamma_mean**2)) - 1.0))
+    z_unit = ((raw_sample / gamma_mean) - 1.0) / cv_weibull
 
-    multiplier = 1.0 + turbulence_intensity * (normalized_sample - 1.0)
+    multiplier = 1.0 + turbulence_intensity * z_unit
     # Wind speed cannot become negative
     return max(0.0, mean_speed * multiplier)
+
+
+def step_ou_process(
+    prev_val: float,
+    dt_seconds: float,
+    tau_seconds: float,
+    sigma: float,
+    rng: Optional[np.random.Generator] = None,
+) -> float:
+    """Advance a zero-mean Ornstein-Uhlenbeck (AR(1)) stochastic anomaly by dt_seconds.
+
+    Maintains stationary variance sigma^2 with decorrelation timescale tau_seconds:
+        X_{t+dt} = phi * X_t + sigma * sqrt(1 - phi^2) * eps,   phi = exp(-dt / tau).
+    """
+    if sigma <= 0.0 or dt_seconds <= 0.0:
+        return prev_val
+    if tau_seconds <= 0.0:
+        gen = rng if rng is not None else np.random.default_rng()
+        return float(gen.normal(0.0, sigma))
+    phi = math.exp(-dt_seconds / tau_seconds)
+    gen = rng if rng is not None else np.random.default_rng()
+    return phi * prev_val + sigma * math.sqrt(max(0.0, 1.0 - phi * phi)) * float(gen.normal(0.0, 1.0))
 
 
 def compute_land_sea_breeze_perturbation(

@@ -55,6 +55,7 @@ Thumbs.db
 # Heavy Datasets & Oceanographic Grids (Do not commit large binary rasters)
 data/raw/*
 !data/raw/.gitkeep
+data/interim/*
 data/processed/*
 !data/processed/.gitkeep
 

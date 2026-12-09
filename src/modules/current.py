@@ -134,6 +134,28 @@ def interpolate_current_with_depth(
     return u, v
 
 
+def compute_anomalous_ekman_velocity(
+    u10: float,
+    v10: float,
+    latitude_deg: float,
+    u10_clim: float = -6.0,
+    v10_clim: float = -1.5,
+    vertical_eddy_viscosity: float = 0.02,
+) -> Tuple[float, float]:
+    """Compute anomalous wind-driven Ekman drift above the climatological trade-wind baseline.
+
+    Prevents double-counting steady Ekman transport when the underlying current grid
+    (e.g., NOAA AOML 15 m drogued drifters) already embeds seasonal wind-driven Ekman flow.
+    """
+    u_full, v_full = compute_ekman_surface_velocity(
+        u10=u10, v10=v10, latitude_deg=latitude_deg, vertical_eddy_viscosity=vertical_eddy_viscosity
+    )
+    u_base, v_base = compute_ekman_surface_velocity(
+        u10=u10_clim, v10=v10_clim, latitude_deg=latitude_deg, vertical_eddy_viscosity=vertical_eddy_viscosity
+    )
+    return u_full - u_base, v_full - v_base
+
+
 def compute_total_surface_drift_current(
     u_ocean_geostrophic: float,
     v_ocean_geostrophic: float,
@@ -141,25 +163,22 @@ def compute_total_surface_drift_current(
     v10_wind: float,
     latitude_deg: float,
     include_ekman: bool = True,
+    current_includes_clim_ekman: bool = False,
 ) -> Tuple[float, float]:
-    """Compute total effective surface current combining geostrophic/tidal ocean vectors with Ekman drift.
+    """Compute total effective surface current combining ocean vectors with Ekman drift.
 
-    Args:
-        u_ocean_geostrophic: Background ocean model Eastward current in m/s.
-        v_ocean_geostrophic: Background ocean model Northward current in m/s.
-        u10_wind: 10m Eastward wind component in m/s.
-        v10_wind: 10m Northward wind component in m/s.
-        latitude_deg: Latitude in degrees.
-        include_ekman: Whether to compute and add surface Ekman deflection layer.
-
-    Returns:
-        Tuple of (u_total, v_total) current vectors in m/s.
+    When ``current_includes_clim_ekman=True`` (e.g., drifter-derived monthly climatologies
+    such as NOAA AOML GDP), only the anomalous Ekman deflection above steady Caribbean
+    trade-wind climatology is added so steady Ekman transport is not double-counted.
     """
     u_tot = u_ocean_geostrophic
     v_tot = v_ocean_geostrophic
 
     if include_ekman:
-        u_ek, v_ek = compute_ekman_surface_velocity(u10_wind, v10_wind, latitude_deg=latitude_deg)
+        if current_includes_clim_ekman:
+            u_ek, v_ek = compute_anomalous_ekman_velocity(u10_wind, v10_wind, latitude_deg=latitude_deg)
+        else:
+            u_ek, v_ek = compute_ekman_surface_velocity(u10_wind, v10_wind, latitude_deg=latitude_deg)
         u_tot += u_ek
         v_tot += v_ek
 
@@ -182,17 +201,27 @@ class OceanCurrentGrid:
     eu_m_s: Optional[np.ndarray] = None
     ev_m_s: Optional[np.ndarray] = None
     max_coastal_search_deg: float = 0.75
+    coastal_decay_deg: float = 0.28
+    includes_climatological_ekman: bool = True
+    _cos_ref: float = field(init=False, repr=False)
     _u_annual: np.ndarray = field(init=False, repr=False)
     _v_annual: np.ndarray = field(init=False, repr=False)
     _eu_annual: Optional[np.ndarray] = field(init=False, repr=False)
     _ev_annual: Optional[np.ndarray] = field(init=False, repr=False)
-    _valid_trees: Dict[int, Tuple[Optional[cKDTree], np.ndarray, np.ndarray]] = field(
+    _filled_slices: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = field(
         default_factory=dict, init=False, repr=False
     )
 
     def __post_init__(self) -> None:
         self.lats = np.asarray(self.lats, dtype=np.float64)
         self.lons = np.asarray(self.lons, dtype=np.float64)
+        if len(self.lats) < 2 or len(self.lons) < 2:
+            raise ValueError(
+                f"OceanCurrentGrid requires at least 2 lat and 2 lon points, got ({len(self.lats)}, {len(self.lons)})"
+            )
+        if not np.all(np.diff(self.lats) > 0) or not np.all(np.diff(self.lons) > 0):
+            raise ValueError("OceanCurrentGrid lats and lons must be strictly ascending.")
+        self._cos_ref = max(0.1, math.cos(math.radians(float(np.mean(self.lats)))))
         self.u_m_s = np.asarray(self.u_m_s, dtype=np.float64)
         self.v_m_s = np.asarray(self.v_m_s, dtype=np.float64)
         if self.eu_m_s is not None:
@@ -248,18 +277,63 @@ class OceanCurrentGrid:
         ev_s = self.ev_m_s[m_idx] if self.ev_m_s is not None else None
         return (m_idx, self.u_m_s[m_idx], self.v_m_s[m_idx], eu_s, ev_s)
 
-    def _get_valid_tree(self, slice_key: int, u_2d: np.ndarray, v_2d: np.ndarray) -> Tuple[Optional[cKDTree], np.ndarray, np.ndarray]:
-        cached = self._valid_trees.get(slice_key)
+    def _get_filled_slice(
+        self,
+        slice_key: int,
+        u_2d: np.ndarray,
+        v_2d: np.ndarray,
+        eu_2d: Optional[np.ndarray],
+        ev_2d: Optional[np.ndarray],
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Build a C^0-continuous coastal-attenuated velocity slice via cos(lat)-scaled nearest-ocean fill.
+
+        Open-ocean cells retain exact unperturbed values. Masked coastal/land nodes within
+        ``max_coastal_search_deg`` inherit the nearest valid ocean cell attenuated by
+        ``exp(-dist / coastal_decay_deg)``, tapering smoothly to zero inland with no jump
+        across partial-NaN vs. all-NaN cell boundaries.
+        """
+        cached = self._filled_slices.get(slice_key)
         if cached is not None:
             return cached
-        mask = np.isfinite(u_2d) & np.isfinite(v_2d)
-        ii, jj = np.nonzero(mask)
-        if len(ii) == 0:
-            res = (None, ii, jj)
-        else:
-            coords = np.column_stack([self.lats[ii], self.lons[jj]])
-            res = (cKDTree(coords), ii, jj)
-        self._valid_trees[slice_key] = res
+
+        valid = np.isfinite(u_2d) & np.isfinite(v_2d)
+        u_fill = np.zeros_like(u_2d, dtype=np.float64)
+        v_fill = np.zeros_like(v_2d, dtype=np.float64)
+        eu_fill = np.full_like(u_2d, 0.05, dtype=np.float64)
+        ev_fill = np.full_like(v_2d, 0.05, dtype=np.float64)
+
+        if np.any(valid):
+            u_fill[valid] = u_2d[valid]
+            v_fill[valid] = v_2d[valid]
+            if eu_2d is not None:
+                eu_ok = valid & np.isfinite(eu_2d)
+                eu_fill[eu_ok] = eu_2d[eu_ok]
+            if ev_2d is not None:
+                ev_ok = valid & np.isfinite(ev_2d)
+                ev_fill[ev_ok] = ev_2d[ev_ok]
+
+            invalid = ~valid
+            if np.any(invalid):
+                vi, vj = np.nonzero(valid)
+                ii, ij = np.nonzero(invalid)
+                valid_pts = np.column_stack([self.lats[vi], self.lons[vj] * self._cos_ref])
+                inv_pts = np.column_stack([self.lats[ii], self.lons[ij] * self._cos_ref])
+                tree = cKDTree(valid_pts)
+                dists, idxs = tree.query(inv_pts, k=1)
+                within = dists <= self.max_coastal_search_deg
+                if np.any(within):
+                    wi = ii[within]
+                    wj = ij[within]
+                    ni = vi[idxs[within]]
+                    nj = vj[idxs[within]]
+                    atten = np.exp(-dists[within] / max(0.05, self.coastal_decay_deg))
+                    u_fill[wi, wj] = u_2d[ni, nj] * atten
+                    v_fill[wi, wj] = v_2d[ni, nj] * atten
+                    eu_fill[wi, wj] = eu_fill[ni, nj]
+                    ev_fill[wi, wj] = ev_fill[ni, nj]
+
+        res = (u_fill, v_fill, eu_fill, ev_fill)
+        self._filled_slices[slice_key] = res
         return res
 
     def sample_velocity_and_error(
@@ -269,11 +343,11 @@ class OceanCurrentGrid:
         month: Optional[int] = None,
         fallback: Tuple[float, float] = (0.0, 0.0),
     ) -> Tuple[float, float, float, float]:
-        """Sample bilinearly interpolated (u, v, eU, eV) in m/s at (lat, lon) for the given month (1..12).
+        """Sample C^0-continuous bilinearly interpolated (u, v, eU, eV) in m/s at (lat, lon).
 
-        Near coastlines where some corners of a 0.25-degree cell are masked (NaN), bilinear weights
-        are renormalized over the finite ocean corners. If all four corners are masked, the nearest
-        valid ocean cell within ``max_coastal_search_deg`` is used with smooth exponential decay.
+        Open-ocean cells use exact bilinear interpolation. Masked coastal cells smoothly decay
+        from the nearest valid ocean cell with ``exp(-dist / coastal_decay_deg)`` so velocity
+        remains continuous across partial-NaN and coastal-shelf boundaries.
         """
         pad = self.max_coastal_search_deg
         if (
@@ -285,6 +359,10 @@ class OceanCurrentGrid:
             return fallback[0], fallback[1], 0.05, 0.05
 
         slice_key, u_2d, v_2d, eu_2d, ev_2d = self._get_slice(month)
+        if not np.any(np.isfinite(u_2d) & np.isfinite(v_2d)):
+            return fallback[0], fallback[1], 0.05, 0.05
+
+        u_fill, v_fill, eu_fill, ev_fill = self._get_filled_slice(slice_key, u_2d, v_2d, eu_2d, ev_2d)
 
         lat_c = float(np.clip(lat, self.lats[0], self.lats[-1]))
         lon_c = float(np.clip(lon, self.lons[0], self.lons[-1]))
@@ -302,70 +380,33 @@ class OceanCurrentGrid:
         ty = (lat_c - float(self.lats[i0])) / dlat if dlat > 0 else 0.0
         tx = (lon_c - float(self.lons[j0])) / dlon if dlon > 0 else 0.0
 
-        corners = (
-            (i0, j0, (1.0 - ty) * (1.0 - tx)),
-            (i0, j1, (1.0 - ty) * tx),
-            (i1, j0, ty * (1.0 - tx)),
-            (i1, j1, ty * tx),
-        )
+        w00 = (1.0 - ty) * (1.0 - tx)
+        w01 = (1.0 - ty) * tx
+        w10 = ty * (1.0 - tx)
+        w11 = ty * tx
 
-        w_sum = 0.0
-        u_acc = 0.0
-        v_acc = 0.0
-        eu_acc = 0.0
-        ev_acc = 0.0
-        eu_w = 0.0
-        ev_w = 0.0
-
-        for ii, jj, w in corners:
-            if w <= 0.0:
-                continue
-            u_val = float(u_2d[ii, jj])
-            v_val = float(v_2d[ii, jj])
-            if math.isfinite(u_val) and math.isfinite(v_val):
-                w_sum += w
-                u_acc += w * u_val
-                v_acc += w * v_val
-                if eu_2d is not None:
-                    eu_val = float(eu_2d[ii, jj])
-                    if math.isfinite(eu_val):
-                        eu_acc += w * eu_val
-                        eu_w += w
-                if ev_2d is not None:
-                    ev_val = float(ev_2d[ii, jj])
-                    if math.isfinite(ev_val):
-                        ev_acc += w * ev_val
-                        ev_w += w
-
-        if w_sum > 0.0:
-            # No-slip coastal boundary condition: masked land corners contribute (0, 0) velocity,
-            # giving exact bilinear interpolation in open ocean (w_sum == 1) and smooth linear
-            # boundary-layer attenuation toward coastlines (0 < w_sum < 1).
-            u_out = u_acc
-            v_out = v_acc
-            eu_out = (eu_acc / eu_w) if eu_w > 0.0 else 0.05
-            ev_out = (ev_acc / ev_w) if ev_w > 0.0 else 0.05
-            return u_out, v_out, eu_out, ev_out
-
-        # All four corners masked (shallow coastal shoal / island edge): query nearest valid ocean cell
-        tree, valid_i, valid_j = self._get_valid_tree(slice_key, u_2d, v_2d)
-        if tree is None:
-            return fallback[0], fallback[1], 0.05, 0.05
-
-        dist_deg, idx = tree.query([lat_c, lon_c], k=1)
-        dist_f = float(dist_deg)
-        if dist_f > self.max_coastal_search_deg:
-            return fallback[0], fallback[1], 0.05, 0.05
-
-        ii = int(valid_i[idx])
-        jj = int(valid_j[idx])
-        # Smooth coastal boundary attenuation so velocities taper naturally onto shallow reefs
-        atten = math.exp(-dist_f / 0.40)
-        u_out = float(u_2d[ii, jj]) * atten
-        v_out = float(v_2d[ii, jj]) * atten
-        eu_out = float(eu_2d[ii, jj]) if (eu_2d is not None and math.isfinite(float(eu_2d[ii, jj]))) else 0.05
-        ev_out = float(ev_2d[ii, jj]) if (ev_2d is not None and math.isfinite(float(ev_2d[ii, jj]))) else 0.05
+        u_out = float(w00 * u_fill[i0, j0] + w01 * u_fill[i0, j1] + w10 * u_fill[i1, j0] + w11 * u_fill[i1, j1])
+        v_out = float(w00 * v_fill[i0, j0] + w01 * v_fill[i0, j1] + w10 * v_fill[i1, j0] + w11 * v_fill[i1, j1])
+        eu_out = float(w00 * eu_fill[i0, j0] + w01 * eu_fill[i0, j1] + w10 * eu_fill[i1, j0] + w11 * eu_fill[i1, j1])
+        ev_out = float(w00 * ev_fill[i0, j0] + w01 * ev_fill[i0, j1] + w10 * ev_fill[i1, j0] + w11 * ev_fill[i1, j1])
         return u_out, v_out, eu_out, ev_out
+
+    def sample_eddy_std(
+        self,
+        lat: float,
+        lon: float,
+        month: Optional[int] = None,
+    ) -> Tuple[float, float]:
+        """Estimate mesoscale eddy velocity standard deviation (sigma_u, sigma_v) in m/s.
+
+        Avoids using climatological standard error of the mean (eU, eV ~ sigma / sqrt(N)),
+        which shrinks in densely sampled high-EKE western boundary currents. Scales physically
+        with local mean current speed (0.08 m/s quiet open ocean to 0.25 m/s in Florida Current).
+        """
+        u, v, eu, ev = self.sample_velocity_and_error(lat=lat, lon=lon, month=month)
+        spd = math.hypot(u, v)
+        base = min(0.25, max(0.08, 0.07 + 0.22 * spd))
+        return max(base, min(0.25, eu)), max(base, min(0.25, ev))
 
     def sample_velocity_bilinear(
         self,

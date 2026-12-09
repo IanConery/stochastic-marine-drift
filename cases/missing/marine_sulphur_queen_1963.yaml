@@ -1,0 +1,54 @@
+case_id: marine_sulphur_queen_1963
+vessel_name: SS Marine Sulphur Queen (UNFOUND)
+year: 1963
+loss_date_iso: '1963-02-04'
+is_missing_target: true
+description: >-
+  524-ft T2-SE-A1 molten-sulphur tanker vanished February 1963 in the western
+  Florida Straits between Dry Tortugas and Key West; floating debris recovered
+  SW of Key West, main hull never located.
+sources:
+  - USCG Marine Board of Investigation Report (1964), SS Marine Sulphur Queen
+  - NOAA AOML Florida Straits climatology & ETOPO 2022 30s bathymetry
+vessel:
+  length_m: 159.7
+  beam_m: 20.7
+  draft_m: 9.2
+  freeboard_m: 4.9
+  displacement_tonnes: 16300.0
+  superstructure_or_rig_height_m: 11.5
+  rig_solidity: 0.48
+  hull_material: steel
+  is_modern: true
+  mast_count: 0
+  rig_type: unmasted_power
+lkp:
+  lat: 24.55
+  lon: -83.15
+  location_description: Western Florida Straits SW of Dry Tortugas (missed Feb 4 12:00 EST radio check-in)
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: extrapolated_dead_reckoning_radio_fix
+  spatial_std_nmi: 8.0
+  temporal_std_hours: 6.0
+  naive_radius_nmi: 45.0
+  drift_duration_hours: 14.0
+  initial_damage_fraction: 0.55
+environment:
+  u10_wind_m_s: 12.0
+  v10_wind_m_s: -10.0
+  u_ocean_current_m_s: 0.75
+  v_ocean_current_m_s: -0.05
+  wave_height_hs_m: 6.5
+  wave_period_tp_s: 9.5
+  water_depth_m: 700.0
+  deep_current_u_m_s: 0.18
+  deep_current_v_m_s: -0.02
+downstream_evidence:
+  description: >-
+    USCG debris recovery (lifejackets, foghorn, nameplate board, shirt)
+    12-15 nmi SW of Key West (Feb 20, 1963)
+  lat: 24.35
+  lon: -81.95
+  hours_after_sink: 22.0
+  uncertainty_m: 10000.0

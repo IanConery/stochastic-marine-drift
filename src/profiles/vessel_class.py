@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
+import math
 from typing import Literal
 
 
@@ -66,9 +67,17 @@ class VesselProfile:
     terminal_descent_rate_m_s: float = 0.65
     glide_ratio: float = 0.10
     structural_fatigue_rate: float = 1.0
+    # Universal physical hull geometry enabling cross-century transfer (modern -> historical)
+    length_m: float = 40.0
+    beam_m: float = 10.0
+    displacement_tonnes: float = 500.0
+    superstructure_or_rig_height_m: float = 14.0
+    rig_solidity: float = 0.25
 
     def __post_init__(self) -> None:
         """Validate physical parameters."""
+        if self.hull_material not in ("wood", "iron", "steel"):
+            raise ValueError(f"hull_material must be 'wood', 'iron', or 'steel', got {self.hull_material!r}")
         if self.mast_count < 0:
             raise ValueError(f"mast_count cannot be negative, got {self.mast_count}")
         if self.draft_meters <= 0:
@@ -79,13 +88,54 @@ class VesselProfile:
             raise ValueError(
                 f"downwind_leeway_slope must be in [0.005, 0.10], got {self.downwind_leeway_slope}"
             )
+        if self.downwind_leeway_offset < 0 or self.crosswind_leeway_slope < 0 or self.crosswind_leeway_offset < 0:
+            raise ValueError("Leeway slopes and offsets must be non-negative.")
         if not (0.0 <= self.crosswind_divergence_deg <= 60.0):
             raise ValueError(
                 f"crosswind_divergence_deg must be in [0, 60], got {self.crosswind_divergence_deg}"
             )
+        if self.jibe_probability_per_hour < 0:
+            raise ValueError(f"jibe_probability_per_hour cannot be negative, got {self.jibe_probability_per_hour}")
+        if not (0.0 <= self.ballast_ratio <= 1.0):
+            raise ValueError(f"ballast_ratio must be in [0, 1], got {self.ballast_ratio}")
         if self.terminal_descent_rate_m_s <= 0:
             raise ValueError(
                 f"terminal_descent_rate_m_s must be positive, got {self.terminal_descent_rate_m_s}"
             )
         if self.glide_ratio < 0:
             raise ValueError(f"glide_ratio cannot be negative, got {self.glide_ratio}")
+        if self.structural_fatigue_rate <= 0:
+            raise ValueError(f"structural_fatigue_rate must be positive, got {self.structural_fatigue_rate}")
+        if self.length_m <= 0 or self.beam_m <= 0 or self.displacement_tonnes <= 0:
+            raise ValueError("length_m, beam_m, and displacement_tonnes must be positive.")
+        if self.superstructure_or_rig_height_m < 0 or not (0.0 <= self.rig_solidity <= 1.0):
+            raise ValueError("superstructure_or_rig_height_m must be >= 0 and rig_solidity in [0, 1].")
+
+    @property
+    def above_water_windage_area_m2(self) -> float:
+        """Projected lateral wind-catching ('sail') area above the waterline in m^2."""
+        effective_height = self.freeboard_meters + self.superstructure_or_rig_height_m * self.rig_solidity
+        return self.length_m * effective_height
+
+    @property
+    def below_water_lateral_area_m2(self) -> float:
+        """Submerged lateral keel/hull hydrodynamic resistance area in m^2."""
+        return self.length_m * self.draft_meters * 0.80
+
+    @property
+    def windage_ratio(self) -> float:
+        """Dimensionless aerodynamic-to-hydrodynamic area ratio sqrt(A_above / A_below).
+
+        From steady wind/water drag equilibrium (Breivik & Allen 2008):
+            U_leeway / W_10 ~ sqrt((rho_a * C_da) / (rho_w * C_dw)) * sqrt(A_above / A_below)
+        """
+        return math.sqrt(self.above_water_windage_area_m2 / max(1e-6, self.below_water_lateral_area_m2))
+
+    @property
+    def slenderness_ratio(self) -> float:
+        """Hull length-to-beam ratio (L / B), governing crosswind divergence and underwater glide."""
+        return self.length_m / max(1e-6, self.beam_m)
+
+    def physics_leeway_slope(self, drag_coeff_ratio: float = 0.025) -> float:
+        """Estimate downwind leeway slope directly from physical sail/keel geometry."""
+        return min(0.085, max(0.008, drag_coeff_ratio * self.windage_ratio))

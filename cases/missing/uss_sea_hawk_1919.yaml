@@ -1,0 +1,46 @@
+case_id: uss_sea_hawk_1919
+vessel_name: USS Sea Hawk SP-2365 (UNFOUND)
+year: 1919
+loss_date_iso: '1919-09-09 18:00'
+is_missing_target: true
+description: >-
+  US Navy wooden motor patrol boat (SP-2365) assigned to Key West Seventh Naval
+  District; vanished during the Category 4 Florida Keys Hurricane of September
+  9-10, 1919 and was never recovered. Uses live NOAA IBTrACS 1919 moving storm track.
+sources:
+  - Dictionary of American Naval Fighting Ships (DANFS), USS Sea Hawk (SP-2365)
+  - NOAA IBTrACS v04r01 1919 Florida Keys Hurricane track
+vessel:
+  length_m: 13.7
+  beam_m: 3.4
+  draft_m: 1.2
+  freeboard_m: 1.0
+  displacement_tonnes: 16.0
+  superstructure_or_rig_height_m: 2.8
+  rig_solidity: 0.55
+  hull_material: wood
+  is_modern: false
+  mast_count: 0
+  rig_type: unmasted_power
+lkp:
+  lat: 24.48
+  lon: -81.75
+  location_description: Key West outer approach channel prior to Sept 9-10 1919 hurricane peak
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: naval_district_loss_report
+  spatial_std_nmi: 4.0
+  temporal_std_hours: 4.0
+  naive_radius_nmi: 25.0
+  drift_duration_hours: 8.0
+  initial_damage_fraction: 0.35
+environment:
+  u10_wind_m_s: -12.0
+  v10_wind_m_s: 6.0
+  u_ocean_current_m_s: 0.29
+  v_ocean_current_m_s: 0.06
+  wave_height_hs_m: 8.0
+  wave_period_tp_s: 11.0
+  water_depth_m: 18.0
+  deep_current_u_m_s: 0.06
+  deep_current_v_m_s: 0.02

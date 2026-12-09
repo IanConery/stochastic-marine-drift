@@ -1,0 +1,46 @@
+case_id: uss_cyclops_1918
+vessel_name: USS Cyclops AC-4 (UNFOUND)
+year: 1918
+loss_date_iso: '1918-03-09'
+is_missing_target: true
+description: >-
+  19,360-ton Proteus-class US Navy collier carrying manganese ore vanished in
+  March 1918 between Barbados and Baltimore; zero wreckage recovered. Pure
+  Tier-3 forward + paired-wreck inverse-check search envelope.
+sources:
+  - US Navy Office of Naval Intelligence / DANFS record for USS Cyclops (AC-4)
+  - NOAA ETOPO 2022 30s & AOML Antilles Current climatology
+vessel:
+  length_m: 165.2
+  beam_m: 19.8
+  draft_m: 8.5
+  freeboard_m: 4.5
+  displacement_tonnes: 19360.0
+  superstructure_or_rig_height_m: 13.5
+  rig_solidity: 0.36
+  hull_material: steel
+  is_modern: true
+  mast_count: 0
+  rig_type: unmasted_power
+lkp:
+  lat: 19.80
+  lon: -66.20
+  location_description: Estimated NNW transit north of Puerto Rico Trench bound for Baltimore
+  anchor_type: lkp
+  credibility_tier: 3
+  provenance_type: unverified_passing_ship_report
+  spatial_std_nmi: 12.0
+  temporal_std_hours: 18.0
+  naive_radius_nmi: 60.0
+  drift_duration_hours: 18.0
+  initial_damage_fraction: 0.35
+environment:
+  u10_wind_m_s: -16.0
+  v10_wind_m_s: -8.0
+  u_ocean_current_m_s: -0.25
+  v_ocean_current_m_s: 0.18
+  wave_height_hs_m: 7.5
+  wave_period_tp_s: 10.0
+  water_depth_m: 5200.0
+  deep_current_u_m_s: -0.08
+  deep_current_v_m_s: 0.04

@@ -28,6 +28,10 @@ from src.modules.data_loaders import (
 )
 
 ERDDAP_ETOPO1_BASE = "https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.nc"
+THREDDS_ETOPO2022_30S_URL = (
+    "https://www.ngdc.noaa.gov/thredds/dodsC/global/ETOPO2022/30s/"
+    "30s_surface_elev_netcdf/ETOPO_2022_v1_30s_N90W180_surface.nc"
+)
 ERDDAP_CURRENTS_BASE = "https://erddap.aoml.noaa.gov/gdp/erddap/griddap/drifter_monthlymeans.nc"
 IBTRACS_NA_URL = (
     "https://www.ncei.noaa.gov/data/"
@@ -105,6 +109,61 @@ def fetch_etopo1(
     return dest
 
 
+def fetch_etopo2022_30s(
+    dest: Path,
+    bounds: tuple[float, float, float, float] = CARIBBEAN_BOUNDS,
+    force: bool = False,
+) -> Path:
+    """Slice and cache NOAA NCEI ETOPO 2022 30-arc-second (~925 m) bathymetry via OPeNDAP."""
+    if dest.exists() and not force:
+        print(f"Using existing ETOPO 2022 30s grid: {dest}")
+    else:
+        import netCDF4 as nc
+        import numpy as np
+
+        lat_min, lat_max, lon_min, lon_max = bounds
+        print(f"Slicing NOAA ETOPO 2022 30s bathymetry via OPeNDAP -> {dest} ...")
+        src = nc.Dataset(THREDDS_ETOPO2022_30S_URL)
+        try:
+            lats = np.asarray(src.variables["lat"][:], dtype=np.float64)
+            lons = np.asarray(src.variables["lon"][:], dtype=np.float64)
+            i0 = int(np.searchsorted(lats, lat_min))
+            i1 = int(np.searchsorted(lats, lat_max, side="right"))
+            j0 = int(np.searchsorted(lons, lon_min))
+            j1 = int(np.searchsorted(lons, lon_max, side="right"))
+            sub_lats = lats[i0:i1]
+            sub_lons = lons[j0:j1]
+            z = np.asarray(src.variables["z"][i0:i1, j0:j1], dtype=np.float32)
+        finally:
+            src.close()
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dest = dest.with_suffix(".nc.tmp")
+        dst = nc.Dataset(tmp_dest, "w", format="NETCDF4")
+        try:
+            dst.createDimension("lat", len(sub_lats))
+            dst.createDimension("lon", len(sub_lons))
+            v_lat = dst.createVariable("lat", "f8", ("lat",))
+            v_lon = dst.createVariable("lon", "f8", ("lon",))
+            v_z = dst.createVariable("z", "f4", ("lat", "lon"), zlib=True, complevel=4)
+            v_lat[:] = sub_lats
+            v_lon[:] = sub_lons
+            v_z[:] = z
+            dst.title = "NOAA NCEI ETOPO 2022 v1 30 arc-second Caribbean & Western Atlantic Relief"
+            dst.source_url = THREDDS_ETOPO2022_30S_URL
+        finally:
+            dst.close()
+        tmp_dest.replace(dest)
+
+    grid = load_etopo_bathymetry(dest)
+    print(
+        f"  Verified ETOPO 2022 30s grid: shape={grid.depth_matrix_m.shape}, "
+        f"lat=[{grid.lats[0]:.3f}, {grid.lats[-1]:.3f}], "
+        f"lon=[{grid.lons[0]:.3f}, {grid.lons[-1]:.3f}]"
+    )
+    return dest
+
+
 def fetch_ibtracs(dest: Path, force: bool = False) -> Path:
     """Download and validate the NOAA NCEI IBTrACS v04r01 North Atlantic CSV."""
     if dest.exists() and not force:
@@ -157,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Gridded subset bounding box (default: 8.0 36.0 -99.0 -54.0).",
     )
     parser.add_argument("--skip-etopo", action="store_true", help="Skip ETOPO1 bathymetry download.")
+    parser.add_argument("--skip-etopo2022", action="store_true", help="Skip ETOPO 2022 30s bathymetry download.")
     parser.add_argument("--skip-ibtracs", action="store_true", help="Skip IBTrACS download.")
     parser.add_argument("--skip-currents", action="store_true", help="Skip AOML monthly currents download.")
     parser.add_argument("--force", action="store_true", help="Re-download files even if cached locally.")
@@ -167,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.skip_etopo:
         fetch_etopo1(out_dir / "caribbean_etopo1.nc", bounds=bounds, force=args.force)
+    if not args.skip_etopo2022:
+        fetch_etopo2022_30s(out_dir / "caribbean_etopo2022_30s.nc", bounds=bounds, force=args.force)
     if not args.skip_ibtracs:
         fetch_ibtracs(out_dir / "ibtracs.NA.list.v04r01.csv", force=args.force)
     if not args.skip_currents:

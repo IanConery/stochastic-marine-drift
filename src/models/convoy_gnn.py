@@ -402,9 +402,8 @@ class ConvoyCohesionEvaluator:
                     },
                 })
 
-                # 2. Predicted Straggler Scatter Point (at corridor midpoint)
-                mid_idx = len(coords) // 2
-                base_lon, base_lat = coords[mid_idx]
+                # 2. Predicted Straggler Scatter Point (at true corridor geometric midpoint)
+                base_lon, base_lat = _polyline_midpoint(coords)
                 su, sv = ed["scatter_vector_m_s"]
                 dlat, dlon = meters_to_lat_lon_offsets(su * 3600.0, sv * 3600.0, base_lat)
 
@@ -423,6 +422,31 @@ class ConvoyCohesionEvaluator:
                 })
 
         return {"type": "FeatureCollection", "features": features}
+
+
+def _polyline_midpoint(coords: List[List[float]]) -> Tuple[float, float]:
+    """Compute true geometric midpoint (lon, lat) along a LineString (handles 2-vertex edges accurately)."""
+    if not coords:
+        return (0.0, 0.0)
+    if len(coords) == 1:
+        return (float(coords[0][0]), float(coords[0][1]))
+    seg_lens = [
+        math.hypot(float(coords[i + 1][0]) - float(coords[i][0]), float(coords[i + 1][1]) - float(coords[i][1]))
+        for i in range(len(coords) - 1)
+    ]
+    total_len = sum(seg_lens)
+    if total_len <= 1e-12:
+        return (float(coords[0][0]), float(coords[0][1]))
+    half = 0.5 * total_len
+    acc = 0.0
+    for i, slen in enumerate(seg_lens):
+        if acc + slen >= half and slen > 0.0:
+            frac = (half - acc) / slen
+            lon_m = float(coords[i][0]) + frac * (float(coords[i + 1][0]) - float(coords[i][0]))
+            lat_m = float(coords[i][1]) + frac * (float(coords[i + 1][1]) - float(coords[i][1]))
+            return (lon_m, lat_m)
+        acc += slen
+    return (float(coords[-1][0]), float(coords[-1][1]))
 
 
 def sample_ibtracs_storm_scenes(
@@ -457,7 +481,7 @@ def sample_ibtracs_storm_scenes(
             tr_sample = train_pool.sample(n=min(n_train, len(train_pool)), random_state=seed)
             va_sample = val_pool.sample(n=min(n_val, len(val_pool)), random_state=seed + 1)
             train_cycs: List[Optional[TropicalCyclone]] = [ibtracs_row_to_cyclone(r) for _, r in tr_sample.iterrows()] + [None]
-            val_cycs: List[Optional[TropicalCyclone]] = [ibtracs_row_to_cyclone(r) for _, r in va_sample.iterrows()] + [None]
+            val_cycs: List[Optional[TropicalCyclone]] = [ibtracs_row_to_cyclone(r) for _, r in va_sample.iterrows()]
             return train_cycs, val_cycs
 
     # Fallback scenes if IBTrACS CSV is not downloaded
@@ -482,21 +506,23 @@ def _compute_empirical_corridor_wreck_risk(
     """Compute normalized empirical historical shipwreck density along each route corridor (0..1)."""
     from pathlib import Path
     import pandas as pd
-    from src.utils.geo import haversine_distance_m
 
     n_edges = len(evaluator.edge_records)
     path = Path(wrecks_csv)
     if not path.exists():
         return torch.zeros((n_edges, 1), dtype=torch.float32)
 
-    df = pd.read_csv(path, usecols=["wreck_lat", "wreck_lon"])
+    raw_df = pd.read_csv(path)
+    if "partition" in raw_df.columns:
+        df = raw_df[raw_df["partition"] == "train"][["wreck_lat", "wreck_lon"]]
+    else:
+        df = raw_df[["wreck_lat", "wreck_lon"]]
     w_lats = df["wreck_lat"].to_numpy(dtype=np.float64)
     w_lons = df["wreck_lon"].to_numpy(dtype=np.float64)
 
     counts = np.zeros(n_edges, dtype=np.float64)
     for i, rec in enumerate(evaluator.edge_records):
-        coords = rec["coordinates"]
-        mid_lon, mid_lat = coords[len(coords) // 2]
+        mid_lon, mid_lat = _polyline_midpoint(rec["coordinates"])
         # Fast bounding box prefilter before exact haversine
         mask = (np.abs(w_lats - mid_lat) <= 1.0) & (np.abs(w_lons - mid_lon) <= 1.0)
         cand_la = w_lats[mask]
@@ -532,18 +558,16 @@ def _compute_edge_physical_targets(
 
     # Align scatter vector with actual local storm wind vector at corridor midpoint (not hardcoded direction)
     scatter_rows = []
-    for i, rec in enumerate(evaluator.edge_records):
+    for rec in evaluator.edge_records:
         if cyclone is not None:
-            coords = rec["coordinates"]
-            mid_lon, mid_lat = coords[len(coords) // 2]
+            mid_lon, mid_lat = _polyline_midpoint(rec["coordinates"])
             uc, vc, _ = cyclone.evaluate_at_point(mid_lat, mid_lon)
             # ~3.5% leeway drift velocity capped to [-2.8, 2.8] m/s
             su = max(-2.8, min(2.8, 0.035 * uc))
             sv = max(-2.8, min(2.8, 0.035 * vc))
             scatter_rows.append([su, sv])
         else:
-            s_val = float(storm_int[i, 0].item())
-            scatter_rows.append([0.0 * s_val, 0.0 * s_val])
+            scatter_rows.append([0.0, 0.0])
     target_scatter = torch.tensor(scatter_rows, dtype=torch.float32)
     return target_p, target_scatter
 

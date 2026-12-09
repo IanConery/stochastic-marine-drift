@@ -31,12 +31,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.build_clean_dataset import (
-    MAJOR_NATIONALITY_GROUPS,
-    assign_stratified_partitions,
-    canonicalize_nationality,
-    classify_era,
-)
 from src.modules.data_loaders import (
     DEFAULT_ETOPO_PATH,
     DEFAULT_IBTRACS_PATH,
@@ -49,9 +43,13 @@ from src.modules.data_loaders import (
 )
 from src.modules.gazetteer import apply_gazetteer_backfill
 from src.modules.multi_source import (
+    MAJOR_NATIONALITY_GROUPS,
     NON_VESSEL_TITLES,
+    assign_stratified_partitions,
     backfill_wikipedia_coordinates,
+    canonicalize_nationality,
     classify_caribbean_subbasin,
+    classify_era,
     in_caribbean_box,
     merge_multi_source_wrecks,
     normalize_vessel_name,
@@ -180,10 +178,22 @@ def run_multi_source_pipeline(
         rec["is_total_loss"] = not bool(rec.get("is_censored_survival"))
         wiki_polished.append(rec)
 
-    # Helper to verify candidate backfill coordinates are coastal/marine using ETOPO1
+    # Helper to verify candidate coordinates are coastal/marine using ETOPO1
     def _marine_check_single(lat: float, lon: float) -> bool:
         b = batch_sample_bathymetry_features(bathy_grid, [lat], [lon], coast_trees=coast_trees)[0]
         return _is_marine_or_coastal(b)
+
+    # Demote deep inland non-marine Wikipedia coordinates (e.g., island-centroid pins like +364 m Dominica)
+    # so gazetteer backfill can assign a valid marine coastal coordinate instead.
+    demoted_inland_wiki = 0
+    for rec in wiki_polished:
+        w_lat, w_lon = rec.get("wreck_lat"), rec.get("wreck_lon")
+        if w_lat is not None and w_lon is not None and not _marine_check_single(float(w_lat), float(w_lon)):
+            rec["wreck_lat"] = None
+            rec["wreck_lon"] = None
+            demoted_inland_wiki += 1
+    if demoted_inland_wiki:
+        print(f"  Demoted inland non-marine Wikipedia coords for gazetteer re-pinning: {demoted_inland_wiki}")
 
     bf_counts = backfill_wikipedia_coordinates(
         wiki_records=wiki_polished,
@@ -194,6 +204,16 @@ def run_multi_source_pipeline(
         marine_checker=_marine_check_single,
     )
     print(f"  Wikipedia precise coord backfill: {bf_counts}")
+
+    # Clear identical lkp == wreck pairs AFTER backfill as well (e.g., Wikidata backfill matching LKP)
+    for rec in wiki_polished:
+        w_lat, w_lon = rec.get("wreck_lat"), rec.get("wreck_lon")
+        l_lat, l_lon = rec.get("lkp_lat"), rec.get("lkp_lon")
+        if w_lat is not None and w_lon is not None and l_lat is not None and l_lon is not None:
+            if haversine_distance_m(float(l_lat), float(l_lon), float(w_lat), float(w_lon)) < 100.0:
+                rec["lkp_lat"] = None
+                rec["lkp_lon"] = None
+                cleared_identical_lkp += 1
 
     gaz_counts = apply_gazetteer_backfill(wiki_polished)
     print(f"  Archival gazetteer backfill     : {gaz_counts}")
@@ -347,6 +367,7 @@ def run_multi_source_pipeline(
             rec["nationality"] = canonicalize_nationality(rec["nationality"])
         rec.pop("norm_name", None)
         rec.pop("reported_depth_source", None)
+        rec.pop("source_id", None)
 
     _assign_spatial_partitions(merged, train_ratio=0.75, seed=42)
 

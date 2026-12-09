@@ -18,6 +18,7 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+import contourpy
 import numpy as np
 from scipy.stats import gaussian_kde
 import torch
@@ -35,6 +36,7 @@ from src.models.forward_drift import (
     ForwardSimulationResult,
 )
 from src.models.foundering import DynamicFounderingModel
+from src.models.inverse_backtracker import DEFAULT_INVERSE_MODEL_PATH, InverseBacktrackModel
 from src.models.neural_ode import PhysicsInformedNeuralODE
 from src.modules.collision import BathymetricGrid
 from src.modules.current import OceanCurrentGrid
@@ -42,14 +44,18 @@ from src.modules.data_loaders import (
     DEFAULT_CURRENTS_PATH,
     DEFAULT_ETOPO_PATH,
     DEFAULT_IBTRACS_PATH,
+    build_ibtracs_storm_track,
     ibtracs_row_to_cyclone,
     load_etopo_bathymetry,
     load_ibtracs_tracks,
     load_ocean_currents,
+    resolve_best_bathymetry_path,
     resolve_data_path,
 )
 from src.modules.deep_water import simulate_3d_descent
-from src.modules.extreme_event import TropicalCyclone
+from src.modules.extreme_event import StormTrack, TropicalCyclone
+from src.modules.stokes import compute_stokes_drift_vector
+from src.modules.wind import wind_speed_and_direction
 from src.profiles.vessel_class import VesselProfile
 from src.utils.geo import (
     METERS_PER_DEGREE_LAT,
@@ -68,8 +74,8 @@ _ENV_CACHE: Dict[str, Any] = {}
 
 
 def get_cached_etopo_grid(etopo_path: str | Path = DEFAULT_ETOPO_PATH) -> Optional[BathymetricGrid]:
-    """Load and cache the real NOAA ETOPO1 Caribbean bathymetry grid if present on disk."""
-    path = resolve_data_path(etopo_path)
+    """Load and cache NOAA ETOPO bathymetry (preferring 30s ETOPO 2022 when cached)."""
+    path = resolve_best_bathymetry_path(etopo_path)
     key = f"etopo:{path.resolve()}"
     if key in _ENV_CACHE:
         return _ENV_CACHE[key]
@@ -139,6 +145,21 @@ def get_cached_drift_residual_model(
     return model
 
 
+def get_cached_inverse_backtracker(
+    model_path: str | Path = DEFAULT_INVERSE_MODEL_PATH,
+) -> Optional[InverseBacktrackModel]:
+    """Load and cache the fitted paired-wreck InverseBacktrackModel if present on disk."""
+    path = resolve_data_path(model_path)
+    key = f"inv_bt:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    model = InverseBacktrackModel.load(path)
+    _ENV_CACHE[key] = model
+    return model
+
+
 def _parse_month_from_iso(loss_date_iso: Optional[str]) -> Optional[int]:
     """Extract calendar month (1..12) from an ISO date string like '1857-09-12'."""
     if not loss_date_iso:
@@ -159,11 +180,11 @@ def resolve_historical_cyclone(
     ref_lat: float,
     ref_lon: float,
     loss_date_iso: Optional[str] = None,
-    fallback_storm: Optional[TropicalCyclone] = None,
+    fallback_storm: Optional[Union[TropicalCyclone, StormTrack]] = None,
     max_dist_km: float = 400.0,
     ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
-) -> Tuple[Optional[TropicalCyclone], str]:
-    """Resolve real NOAA IBTrACS TropicalCyclone for post-1851 losses, else return archival reconstruction.
+) -> Tuple[Optional[Union[TropicalCyclone, StormTrack]], str]:
+    """Resolve time-evolving NOAA IBTrACS StormTrack for post-1851 losses, else archival reconstruction.
 
     `loss_date_iso` may be a date ('YYYY-MM-DD') or exact synoptic timestamp ('YYYY-MM-DD HH:MM').
     """
@@ -173,15 +194,26 @@ def resolve_historical_cyclone(
             sub = tracks[tracks["season"] == int(year)]
             if loss_date_iso and not sub.empty:
                 ts_prefix = loss_date_iso.strip()
+                matched_time = False
                 if len(ts_prefix) >= 13:
-                    # Match exact YYYY-MM-DD HH synoptic hour if provided
                     exact_sub = sub[sub["iso_time"].dt.strftime("%Y-%m-%d %H:%M").str.startswith(ts_prefix[:13])]
                     if not exact_sub.empty:
                         sub = exact_sub
-                if len(sub) == len(tracks[tracks["season"] == int(year)]):
+                        matched_time = True
+                if not matched_time:
                     day_sub = sub[sub["iso_time"].dt.strftime("%Y-%m-%d") == ts_prefix[:10]]
                     if not day_sub.empty:
                         sub = day_sub
+                        matched_time = True
+                if not matched_time:
+                    # Allow +/- 2 day window for archival date uncertainty, never another season
+                    import pandas as pd
+                    try:
+                        target_ts = pd.Timestamp(ts_prefix[:10], tz="UTC")
+                        dt_days = (sub["iso_time"] - target_ts).abs().dt.total_seconds() / 86400.0
+                        sub = sub[dt_days <= 2.0]
+                    except Exception:
+                        sub = sub.iloc[0:0]
             if not sub.empty:
                 dists = np.array(
                     [
@@ -198,7 +230,9 @@ def resolve_historical_cyclone(
                         winds = sub.iloc[valid_idx]["wind_ms"].fillna(0.0).to_numpy()
                         best_i = int(valid_idx[int(np.argmax(winds))])
                     row = sub.iloc[best_i]
-                    return ibtracs_row_to_cyclone(row), f"noaa_ibtracs:{row['name']}_{str(row['iso_time'])[:13]}"
+                    track = build_ibtracs_storm_track(tracks, sid=str(row["sid"]), ref_time=row["iso_time"])
+                    storm_obj: Union[TropicalCyclone, StormTrack] = track if track is not None else ibtracs_row_to_cyclone(row)
+                    return storm_obj, f"noaa_ibtracs_track:{row['name']}_{str(row['iso_time'])[:13]}"
 
     if fallback_storm is not None:
         return fallback_storm, f"archival_reconstructed:{fallback_storm.storm_name}"
@@ -241,6 +275,11 @@ class KDEClosureResult:
     grid_lats: Optional[np.ndarray] = None
     grid_lons: Optional[np.ndarray] = None
     joint_density: Optional[np.ndarray] = None
+    # True non-rectangular HPD contour polygons (each polygon is a closed ring of [lon, lat] pairs)
+    contour_50_polygons: List[List[List[float]]] = field(default_factory=list)
+    contour_80_polygons: List[List[List[float]]] = field(default_factory=list)
+    contour_95_polygons: List[List[List[float]]] = field(default_factory=list)
+    inverse_check_applied: bool = False
 
 
 @dataclass
@@ -286,6 +325,7 @@ class BiDirectionalSearchResult:
     current_source_label: str = "scalar"
     survival_model_label: str = "structural_fatigue"
     drift_residual_label: str = "none"
+    inverse_check_label: str = "none"
 
     def summary_row(self) -> Dict[str, Any]:
         """Return a flat tabular summary dict for DataFrames and JSON reports."""
@@ -297,6 +337,7 @@ class BiDirectionalSearchResult:
             "currents": self.current_source_label,
             "survival_model": self.survival_model_label,
             "drift_residual": self.drift_residual_label,
+            "inverse_check": self.inverse_check_label,
             "grounded_pct": round(100.0 * self.grounded_count / max(1, self.forward_result.total_count), 1),
             "foundered_pct": round(100.0 * self.foundered_count / max(1, self.forward_result.total_count), 1),
             "terminal_pct": round(self.terminal_fraction_pct, 1),
@@ -362,25 +403,68 @@ def _hpd_area_and_threshold(prob_grid: np.ndarray, cell_area_km2: float, level: 
     return k * cell_area_km2, threshold
 
 
+def extract_hpd_contour_polygons(
+    grid_lons: np.ndarray,
+    grid_lats: np.ndarray,
+    prob_grid: np.ndarray,
+    threshold: float,
+) -> List[List[List[float]]]:
+    """Extract true closed GeoJSON exterior polygon rings [lon, lat] for an HPD density threshold."""
+    if threshold <= 0.0 or prob_grid.size == 0:
+        return []
+    norm = prob_grid / max(1e-30, float(prob_grid.sum()))
+    # Pad grid by 1 zero cell on all sides so contours touching the bbox close cleanly
+    dlon = float(grid_lons[1] - grid_lons[0]) if len(grid_lons) > 1 else 0.01
+    dlat = float(grid_lats[1] - grid_lats[0]) if len(grid_lats) > 1 else 0.01
+    pad_lons = np.concatenate([[grid_lons[0] - dlon], grid_lons, [grid_lons[-1] + dlon]])
+    pad_lats = np.concatenate([[grid_lats[0] - dlat], grid_lats, [grid_lats[-1] + dlat]])
+    pad_z = np.pad(norm, pad_width=1, mode="constant", constant_values=0.0)
+
+    cg = contourpy.contour_generator(x=pad_lons, y=pad_lats, z=pad_z)
+    filled = cg.filled(threshold, float(norm.max()) + 1.0)
+    rings: List[List[List[float]]] = []
+    if filled and len(filled) >= 1:
+        for poly_arr in filled[0]:
+            if len(poly_arr) < 4:
+                continue
+            # Thin vertices lightly if very dense to keep GeoJSON compact while staying smooth
+            stride = max(1, len(poly_arr) // 90)
+            pts = [[round(float(x), 6), round(float(y), 6)] for x, y in poly_arr[::stride]]
+            if pts[0] != pts[-1]:
+                pts.append(pts[0])
+            if len(pts) >= 4:
+                rings.append(pts)
+    return rings
+
+
 def compute_kde_joint_closure(
     fwd_lats: Sequence[float],
     fwd_lons: Sequence[float],
-    bwd_lats: Sequence[float],
-    bwd_lons: Sequence[float],
+    bwd_lats: Optional[Sequence[float]] = None,
+    bwd_lons: Optional[Sequence[float]] = None,
     true_lat: Optional[float] = None,
     true_lon: Optional[float] = None,
     grid_size: int = 75,
     n_samples: int = 200,
     rng_seed: int = 42,
+    inverse_check_fn: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None,
+    inverse_check_weight: float = 0.35,
 ) -> KDEClosureResult:
-    """Compute Bayesian 2D KDE joint posterior P_joint(x) ∝ P_fwd(x) · P_bwd(x) and HPD contours."""
+    """Compute Bayesian 2D KDE joint posterior P_joint(x) ∝ P_fwd(x) · P_check(x)^alpha · P_bwd(x)^gamma."""
     f_lat = np.asarray(fwd_lats, dtype=np.float64)
     f_lon = np.asarray(fwd_lons, dtype=np.float64)
-    b_lat = np.asarray(bwd_lats, dtype=np.float64)
-    b_lon = np.asarray(bwd_lons, dtype=np.float64)
+    has_bwd = bwd_lats is not None and bwd_lons is not None and len(bwd_lats) >= 3
+    if has_bwd:
+        b_lat = np.asarray(bwd_lats, dtype=np.float64)
+        b_lon = np.asarray(bwd_lons, dtype=np.float64)
+        all_lat = np.concatenate([f_lat, b_lat])
+        all_lon = np.concatenate([f_lon, b_lon])
+    else:
+        b_lat = f_lat
+        b_lon = f_lon
+        all_lat = f_lat
+        all_lon = f_lon
 
-    all_lat = np.concatenate([f_lat, b_lat])
-    all_lon = np.concatenate([f_lon, b_lon])
     pad_lat = max(0.08, 0.20 * float(all_lat.max() - all_lat.min()))
     pad_lon = max(0.08, 0.20 * float(all_lon.max() - all_lon.min()))
 
@@ -390,41 +474,54 @@ def compute_kde_joint_closure(
     eval_pts = np.vstack([LON.ravel(), LAT.ravel()])
 
     kde_f = _safe_gaussian_kde(f_lon, f_lat)
-    kde_b = _safe_gaussian_kde(b_lon, b_lat)
-
     p_f = kde_f(eval_pts).reshape(LAT.shape)
-    p_b = kde_b(eval_pts).reshape(LAT.shape)
     p_f_norm = p_f / max(1e-30, float(p_f.sum()))
-    p_b_norm = p_b / max(1e-30, float(p_b.sum()))
 
-    # Cell area in km^2
     ref_lat = float(np.mean(all_lat))
     dlat_km = abs(float(lat_grid[1] - lat_grid[0])) * (METERS_PER_DEGREE_LAT / 1000.0)
     dlon_km = abs(float(lon_grid[1] - lon_grid[0])) * (
         METERS_PER_DEGREE_LAT * max(0.05, math.cos(math.radians(ref_lat))) / 1000.0
     )
     cell_area_km2 = max(1e-6, dlat_km * dlon_km)
-
     fwd_area_95, _ = _hpd_area_and_threshold(p_f_norm, cell_area_km2, 0.95)
-    bwd_area_95, _ = _hpd_area_and_threshold(p_b_norm, cell_area_km2, 0.95)
 
-    # Bhattacharyya overlap coefficient: sum(sqrt(p_f * p_b)) in [0, 1]
-    bhatt_coeff = float(np.sum(np.sqrt(p_f_norm * p_b_norm)))
-    # Tempered Bayesian fusion (gamma = 0.45): avoids double-counting correlated wind-field errors
-    # between forward and backward runs so 95% HPD contours stay well-calibrated while narrowing area.
-    p_joint_raw = p_f_norm * np.power(np.maximum(p_b_norm, 1e-30), 0.45)
-    joint_sum = float(p_joint_raw.sum())
-    has_overlap = bhatt_coeff >= 0.02 and joint_sum > 1e-18
+    p_cur = p_f_norm.copy()
+    inv_applied = False
+    if inverse_check_fn is not None and inverse_check_weight > 0.0:
+        p_chk = inverse_check_fn(lat_grid, lon_grid)
+        if p_chk is not None and p_chk.shape == p_cur.shape:
+            p_chk_norm = np.maximum(p_chk, 1e-18)
+            p_chk_norm = p_chk_norm / max(1e-30, float(p_chk_norm.sum()))
+            # Only apply closed-loop check if overlap with forward cloud is non-trivial
+            if float(np.sum(np.sqrt(p_cur * p_chk_norm))) >= 0.05:
+                fused = p_cur * np.power(p_chk_norm, inverse_check_weight)
+                fsum = float(fused.sum())
+                if fsum > 1e-30:
+                    p_cur = fused / fsum
+                    inv_applied = True
 
-    if has_overlap:
-        p_joint = p_joint_raw / joint_sum
+    if has_bwd:
+        kde_b = _safe_gaussian_kde(b_lon, b_lat)
+        p_b = kde_b(eval_pts).reshape(LAT.shape)
+        p_b_norm = p_b / max(1e-30, float(p_b.sum()))
+        bwd_area_95, _ = _hpd_area_and_threshold(p_b_norm, cell_area_km2, 0.95)
+        bhatt_coeff = float(np.sum(np.sqrt(p_cur * p_b_norm)))
+        p_joint_raw = p_cur * np.power(np.maximum(p_b_norm, 1e-30), 0.45)
+        joint_sum = float(p_joint_raw.sum())
+        has_overlap = bhatt_coeff >= 0.02 and joint_sum > 1e-18
+        p_joint = (p_joint_raw / joint_sum) if has_overlap else p_cur
     else:
-        # Honest fallback when backward evidence is disjoint: retain forward distribution without claiming closure SAR
-        p_joint = p_f_norm
+        bwd_area_95 = 0.0
+        has_overlap = inv_applied
+        p_joint = p_cur
 
     area_50, thr_50 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.50)
     area_80, thr_80 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.80)
     area_95, thr_95 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.95)
+
+    polys_50 = extract_hpd_contour_polygons(lon_grid, lat_grid, p_joint, thr_50)
+    polys_80 = extract_hpd_contour_polygons(lon_grid, lat_grid, p_joint, thr_80)
+    polys_95 = extract_hpd_contour_polygons(lon_grid, lat_grid, p_joint, thr_95)
 
     max_idx = int(np.argmax(p_joint))
     map_r, map_c = np.unravel_index(max_idx, p_joint.shape)
@@ -449,12 +546,11 @@ def compute_kde_joint_closure(
     sample_lons = LON.ravel()[chosen].tolist()
 
     closure_sar_pct = (
-        max(0.0, (1.0 - (area_95 / max(1e-6, fwd_area_95))) * 100.0) if has_overlap else 0.0
+        max(0.0, (1.0 - (area_95 / max(1e-6, fwd_area_95))) * 100.0) if (has_overlap or inv_applied) else 0.0
     )
 
     in_50 = in_80 = in_95 = None
     if true_lat is not None and true_lon is not None:
-        # Evaluate joint posterior density at nearest grid cell to ground truth
         if (
             lat_grid[0] <= true_lat <= lat_grid[-1]
             and lon_grid[0] <= true_lon <= lon_grid[-1]
@@ -487,6 +583,10 @@ def compute_kde_joint_closure(
         grid_lats=lat_grid,
         grid_lons=lon_grid,
         joint_density=p_joint,
+        contour_50_polygons=polys_50,
+        contour_80_polygons=polys_80,
+        contour_95_polygons=polys_95,
+        inverse_check_applied=inv_applied,
     )
 
 
@@ -520,14 +620,24 @@ def run_pinn_ode_reverse_check(
     mid_lon = 0.5 * (start_lon + end_lon)
     u_curr_mid, v_curr_mid = env.sample_ocean_current(mid_lat, mid_lon)
     u_res_mid, v_res_mid = env.sample_residual_velocity(mid_lat, mid_lon, u_curr_mid, v_curr_mid)
+    # Compute actual Stokes drift components [u_stokes, v_stokes] matching ReverseDriftVectorField slots 4:6
+    if env.wave_direction_deg is not None:
+        wdir_pinn = env.wave_direction_deg
+    else:
+        _, wdir_pinn = wind_speed_and_direction(env.u10_wind_m_s, env.v10_wind_m_s)
+    u_stk_mid, v_stk_mid = compute_stokes_drift_vector(
+        wave_height_m=env.wave_height_hs_m,
+        peak_period_s=env.wave_period_tp_s,
+        wave_direction_deg=wdir_pinn,
+    )
     u_env = torch.tensor(
         [[
             env.u10_wind_m_s,
             env.v10_wind_m_s,
             u_curr_mid + u_res_mid,
             v_curr_mid + v_res_mid,
-            env.wave_height_hs_m,
-            env.wave_period_tp_s,
+            u_stk_mid,
+            v_stk_mid,
         ]],
         dtype=torch.float32,
     )
@@ -570,13 +680,16 @@ class BiDirectionalSearchEngine:
         use_real_ibtracs: bool = True,
         use_real_currents: bool = True,
         use_survival_model: bool = True,
-        use_drift_residual: bool = True,
+        use_drift_residual: bool = False,
+        use_inverse_check: bool = True,
+        enable_tides: bool = True,
         run_pinn_check: bool = True,
         etopo_path: str | Path = DEFAULT_ETOPO_PATH,
         ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
         currents_path: str | Path = DEFAULT_CURRENTS_PATH,
         survival_model_path: str | Path = DEFAULT_FOUNDERING_MODEL_PATH,
         drift_residual_path: str | Path = DEFAULT_DRIFT_RESIDUAL_PATH,
+        inverse_model_path: str | Path = DEFAULT_INVERSE_MODEL_PATH,
     ) -> None:
         self.num_particles = num_particles
         self.dt_seconds = dt_seconds
@@ -585,12 +698,15 @@ class BiDirectionalSearchEngine:
         self.use_real_currents = use_real_currents
         self.use_survival_model = use_survival_model
         self.use_drift_residual = use_drift_residual
+        self.use_inverse_check = use_inverse_check
+        self.enable_tides = enable_tides
         self.run_pinn_check = run_pinn_check
         self.etopo_path = etopo_path
         self.ibtracs_path = ibtracs_path
         self.currents_path = currents_path
         self.survival_model_path = survival_model_path
         self.drift_residual_path = drift_residual_path
+        self.inverse_model_path = inverse_model_path
 
     def _resolve_bathymetry(
         self,
@@ -600,9 +716,11 @@ class BiDirectionalSearchEngine:
         if custom_bathy is not None:
             return custom_bathy, "custom_localized_grid"
         if self.use_real_etopo:
+            resolved = resolve_best_bathymetry_path(self.etopo_path)
             grid = get_cached_etopo_grid(self.etopo_path)
             if grid is not None:
-                return grid, "noaa_etopo1"
+                lbl = "noaa_etopo2022_30s" if "etopo2022" in resolved.name.lower() else "noaa_etopo1"
+                return grid, lbl
         return None, f"scalar_{fallback_depth_m:.0f}m"
 
     def _resolve_currents(
@@ -659,6 +777,8 @@ class BiDirectionalSearchEngine:
         surv_label = "cox_ph_survival" if surv_model is not None else "structural_fatigue"
         resid_model = get_cached_drift_residual_model(self.drift_residual_path) if self.use_drift_residual else None
         resid_label = f"gdp_{resid_model.backend}" if resid_model is not None else "none"
+        inv_model = get_cached_inverse_backtracker(self.inverse_model_path) if self.use_inverse_check else None
+        inv_label = "paired_wreck_inverse" if inv_model is not None else "none"
         if self.use_real_ibtracs:
             storm, storm_source = resolve_historical_cyclone(
                 year=year,
@@ -680,6 +800,7 @@ class BiDirectionalSearchEngine:
             wave_height_hs_m=wave_height_hs_m,
             wave_period_tp_s=wave_period_tp_s,
             water_depth_m=water_depth_m,
+            enable_tides=self.enable_tides,
             bathymetry_source=bathy_src,
             current_source=curr_src,
             month=resolved_month,
@@ -783,6 +904,7 @@ class BiDirectionalSearchEngine:
                 total_hours=max(0.5, downstream_evidence.hours_after_sink),
                 env=env,
                 seafloor_uncertainty_m=downstream_evidence.uncertainty_m,
+                start_elapsed_hours=drift_duration_hours + downstream_evidence.hours_after_sink,
             )
 
             # Sample temporal uncertainty across the backward trajectory (hours_after_sink +/- 30%)
@@ -828,49 +950,67 @@ class BiDirectionalSearchEngine:
             # Bounding-box intersection diagnostic from ReverseLagrangianBacktracker
             box_inter = bwd_res.compute_intersection(fwd_res, target_stage="auto")
 
-            # Smooth 2D Gaussian KDE Bayesian Closure: P_joint(x) ∝ P_fwd(x) · P_bwd(x)
-            kde_closure = compute_kde_joint_closure(
-                fwd_lats=fwd_lats,
-                fwd_lons=fwd_lons,
-                bwd_lats=bwd_seafloor_lats,
-                bwd_lons=bwd_seafloor_lons,
-                true_lat=ground_truth_lat,
-                true_lon=ground_truth_lon,
-                rng_seed=rng_seed + 202,
+        # 3b. Unified 2D Gaussian KDE Closure: Forward x Closed-Loop Inverse Check x Downstream Clue Backtracking
+        prior_std_m = (prior.spatial_prior_std_nmi * 1852.0) if prior is not None else 5556.0
+        inv_check_fn: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
+        if inv_model is not None:
+            def inv_check_fn(glat: np.ndarray, glon: np.ndarray) -> np.ndarray:
+                return inv_model.score_seafloor_grid(
+                    grid_lats=glat,
+                    grid_lons=glon,
+                    lkp_lat=lkp_lat,
+                    lkp_lon=lkp_lon,
+                    profile=profile,
+                    drift_hours=drift_duration_hours,
+                    u_wind=u10_wind_m_s,
+                    v_wind=v10_wind_m_s,
+                    env=env,
+                    prior_std_m=prior_std_m,
+                )
+
+        kde_closure = compute_kde_joint_closure(
+            fwd_lats=fwd_lats,
+            fwd_lons=fwd_lons,
+            bwd_lats=bwd_seafloor_lats if downstream_evidence is not None else None,
+            bwd_lons=bwd_seafloor_lons if downstream_evidence is not None else None,
+            true_lat=ground_truth_lat,
+            true_lon=ground_truth_lon,
+            rng_seed=rng_seed + 202,
+            inverse_check_fn=inv_check_fn,
+            inverse_check_weight=0.35,
+        )
+
+        # Always use apples-to-apples calibrated KDE HPD areas & smooth contours
+        fwd_area_95 = kde_closure.forward_area_95_km2
+        _, fwd_sar_pct = compute_search_area_reduction(
+            naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+            model_area_95_km2=fwd_area_95,
+        )
+        final_area_95 = kde_closure.area_95_km2
+        _, final_sar_pct = compute_search_area_reduction(
+            naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+            model_area_95_km2=final_area_95,
+        )
+        final_map_lat = kde_closure.map_centroid_lat
+        final_map_lon = kde_closure.map_centroid_lon
+        final_in_50 = kde_closure.contained_in_50
+        final_in_80 = kde_closure.contained_in_80
+        final_in_95 = kde_closure.contained_in_95
+        if ground_truth_lat is not None and ground_truth_lon is not None:
+            final_err_km, _ = compute_centroid_error(
+                final_map_lat, final_map_lon, ground_truth_lat, ground_truth_lon
             )
 
-            if kde_closure.has_overlap:
-                # Use apples-to-apples calibrated KDE areas for both Forward-Only and Bi-Directional Joint Closure
-                fwd_area_95 = kde_closure.forward_area_95_km2
-                _, fwd_sar_pct = compute_search_area_reduction(
-                    naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
-                    model_area_95_km2=fwd_area_95,
-                )
-                final_area_95 = kde_closure.area_95_km2
-                _, final_sar_pct = compute_search_area_reduction(
-                    naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
-                    model_area_95_km2=final_area_95,
-                )
-                final_map_lat = kde_closure.map_centroid_lat
-                final_map_lon = kde_closure.map_centroid_lon
-                final_in_50 = kde_closure.contained_in_50
-                final_in_80 = kde_closure.contained_in_80
-                final_in_95 = kde_closure.contained_in_95
-                if ground_truth_lat is not None and ground_truth_lon is not None:
-                    final_err_km, _ = compute_centroid_error(
-                        final_map_lat, final_map_lon, ground_truth_lat, ground_truth_lon
-                    )
-
-            if self.run_pinn_check:
-                pinn_diag = run_pinn_ode_reverse_check(
-                    profile=bwd_profile,
-                    start_lat=downstream_evidence.lat,
-                    start_lon=downstream_evidence.lon,
-                    end_lat=final_map_lat,
-                    end_lon=final_map_lon,
-                    duration_hours=max(0.5, downstream_evidence.hours_after_sink),
-                    env=env,
-                )
+        if downstream_evidence is not None and self.run_pinn_check:
+            pinn_diag = run_pinn_ode_reverse_check(
+                profile=bwd_profile,
+                start_lat=downstream_evidence.lat,
+                start_lon=downstream_evidence.lon,
+                end_lat=final_map_lat,
+                end_lon=final_map_lon,
+                duration_hours=max(0.5, downstream_evidence.hours_after_sink),
+                env=env,
+            )
 
         # 4. Mode 2 Forensic Round-Trip Calibration (for known wrecks: seafloor -> SPS -> reconstructed LKP)
         rt_sps_lat = rt_sps_lon = rt_lkp_err = None
@@ -936,4 +1076,5 @@ class BiDirectionalSearchEngine:
             current_source_label=curr_label,
             survival_model_label=surv_label,
             drift_residual_label=resid_label,
+            inverse_check_label=inv_label if kde_closure.inverse_check_applied else "none",
         )
