@@ -18,7 +18,8 @@ $$U_s(z) = U_s(0) \exp(2 k z), \quad k = \frac{4\pi^2}{g T_p^2}, \quad z \le 0$$
 * **Island Coastal Diurnal Breeze**: Models daytime onshore heating and nighttime offshore katabatic drainage near high-relief Caribbean islands (Cuba, Hispaniola, Jamaica, Puerto Rico):
   $$\Delta \vec{U}_{\text{breeze}}(d, t) = V_{\max} \cdot \sin\left(\frac{2\pi (t_{\text{local}} - 9)}{24}\right) \exp\left(-\frac{d}{d_0}\right) \hat{n}_{\text{coast}}$$
 
-### C. Ocean Currents & Ekman Shear (`current.py`)
+### C. Ocean Currents, Gridded Climatology & Ekman Shear (`current.py`)
+* **Gridded Surface Velocity (`OceanCurrentGrid`)**: Bilinear interpolation of monthly or static surface current grids `(U, V)` with observational standard error `(eU, eV)` loaded from NOAA AOML Global Drifter Program climatology (`caribbean_currents_monthly.nc`), with coastal-mask weight renormalization and nearest-ocean decay.
 * **Ekman Boundary Layer**: Surface wind stress $\tau = \rho_a C_d W_{10}^2$ deflects surface drift $+45^\circ$ to the right of the wind in the Northern Hemisphere (Coriolis parameter $f = 2\Omega\sin\phi > 0$):
   $$V_0 = \frac{\tau}{\rho_w \sqrt{|f| A_z}}$$
 * **Depth Interpolation**: Smooth cosine transition between surface currents and deep reference layers.
@@ -58,6 +59,7 @@ Geospatial graph builder defining historical Caribbean roadsteads, submerged col
 * **Hurricane Roadsteads**: *Dry Tortugas*, *Isle of Pines*, *Roatán*, *Virgin Gorda*, and *Sint Eustatius*.
 * **Corridor Diversions**: Computes geodesic distances and wind/current hazard attributes for emergency detour edges linking roadsteads to main *Carrera de Indias* routes, exporting a 21-node, 25-edge GeoJSON graph for [`src/models/convoy_gnn.py`](../models/convoy_gnn.py).
 
-### I. Environmental Data Loaders (`data_loaders.py`) & Multi-Source Merger (`multi_source.py`)
-* **`data_loaders.py`**: Loads NOAA ETOPO1 NetCDF bathymetry (`caribbean_etopo1.nc`) and NOAA IBTrACS v04r01 best-track CSVs (`ibtracs.NA.list.v04r01.csv`), with 3D unit-sphere KDTree batch enrichment (`batch_sample_bathymetry_features`, `batch_summarize_cyclone_exposure`) and monthly storm time-series aggregation (`build_monthly_storm_timeseries`).
-* **`multi_source.py`**: Ingests, filters (non-ship obstructions, museum/active ships, aircraft, inland riverboats, Pacific spillover), backfills Wikipedia coordinates via Wikidata P625/OSM/AWOIS, and deduplicates 5,641 marine shipwrecks across five public registries.
+### I. Environmental Data Loaders (`data_loaders.py`), Maritime Gazetteer (`gazetteer.py`) & Multi-Source Merger (`multi_source.py`)
+* **`data_loaders.py`**: Loads NOAA ETOPO1 NetCDF bathymetry (`caribbean_etopo1.nc`), NOAA AOML monthly surface current climatology (`caribbean_currents_monthly.nc`), and NOAA IBTrACS v04r01 best-track CSVs (`ibtracs.NA.list.v04r01.csv`), with 3D unit-sphere KDTree batch enrichment (`batch_sample_bathymetry_features`, `batch_summarize_cyclone_exposure`) and monthly storm time-series aggregation (`build_monthly_storm_timeseries`).
+* **`gazetteer.py`**: Maps archival place descriptions (`lkp_description`, loss-context `evidence_quote`) against 125 marine reference sites (81 Tier-2 local reefs/harbors $\le 15\text{ km}$, 44 Tier-3 islands/sub-basins $> 15\text{ km}$; 293 aliases) with out-of-basin and voyage-origin exclusion, lifting NOAA ETOPO1 + IBTrACS coverage on the 784-vessel historical cohort to 644 vessels (82.1%) while keeping `has_precise_wreck_coords = False` so coarse matches never enter the charted wreck catalog.
+* **`multi_source.py`**: Ingests, filters (non-ship obstructions, museum/active ships, aircraft, inland riverboats, Pacific spillover), backfills precise Wikipedia coordinates via Wikidata P625/OSM/AWOIS, and deduplicates 5,641 marine shipwrecks across five public registries.

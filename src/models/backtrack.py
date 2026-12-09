@@ -7,7 +7,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from src.models.forward_drift import EnvironmentalConditions, ForwardSimulationResult
-from src.modules.current import compute_total_surface_drift_current
+from src.modules.current import (
+    OceanCurrentGrid,
+    compute_total_surface_drift_current,
+    interpolate_current_with_depth,
+)
 from src.modules.deep_water import simulate_3d_ascent_backtrack
 from src.modules.stokes import compute_stokes_drift_vector
 from src.modules.wind import perturb_wind_vector, wind_speed_and_direction
@@ -39,6 +43,8 @@ class BacktrackParticle:
     weight: float = 1.0
     is_valid: bool = True
     speed_clipped_steps: int = 0
+    u_current_anom: float = 0.0
+    v_current_anom: float = 0.0
 
 
 @dataclass
@@ -386,9 +392,21 @@ class ReverseLagrangianBacktracker:
         w_term = self.profile.terminal_descent_rate_m_s
         base_ascent_time_s = seafloor_depth_m / w_term
 
-        # Define deep current callback
-        def deep_current_fn(_x: float, _y: float, _z: float) -> Tuple[float, float]:
-            return env.deep_current_u_m_s, env.deep_current_v_m_s
+        # Define deep current callback (taper from gridded surface current if available)
+        if env.current_source is not None:
+            u_surf_ref, v_surf_ref = env.sample_ocean_current(seafloor_lat, seafloor_lon)
+
+            def deep_current_fn(_x: float, _y: float, z: float) -> Tuple[float, float]:
+                return interpolate_current_with_depth(
+                    depth_m=z,
+                    u_surface=u_surf_ref,
+                    v_surface=v_surf_ref,
+                    u_deep=env.deep_current_u_m_s,
+                    v_deep=env.deep_current_v_m_s,
+                )
+        else:
+            def deep_current_fn(_x: float, _y: float, _z: float) -> Tuple[float, float]:
+                return env.deep_current_u_m_s, env.deep_current_v_m_s
 
         # Vertical ascent backtrack from seafloor to Surface Point of Sink (SPS)
         for pid in range(self.num_particles):
@@ -423,6 +441,13 @@ class ReverseLagrangianBacktracker:
 
             initial_jibe = 1 if self.rng.random() > 0.5 else -1
 
+            u_anom = 0.0
+            v_anom = 0.0
+            if isinstance(env.current_source, OceanCurrentGrid):
+                _, _, eu, ev = env.sample_ocean_current_with_error(sps_lat, sps_lon)
+                u_anom = float(self.rng.normal(0.0, min(0.20, max(0.01, eu))))
+                v_anom = float(self.rng.normal(0.0, min(0.20, max(0.01, ev))))
+
             p = BacktrackParticle(
                 particle_id=pid,
                 seafloor_lat=p_seafloor_lat,
@@ -435,6 +460,8 @@ class ReverseLagrangianBacktracker:
                 current_lon=sps_lon,
                 jibe_sign=initial_jibe,
                 trajectory=[(0.0, sps_lat, sps_lon)],
+                u_current_anom=u_anom,
+                v_current_anom=v_anom,
             )
             particles.append(p)
 
@@ -451,10 +478,12 @@ class ReverseLagrangianBacktracker:
                 # 1. Sample perturbed surface wind (including active tropical cyclone if present)
                 u_wind = env.u10_wind_m_s
                 v_wind = env.v10_wind_m_s
+                cyc_wspd = 0.0
                 if env.active_cyclone is not None:
                     u_cyc, v_cyc, _ = env.active_cyclone.evaluate_at_point(
                         p.current_lat, p.current_lon
                     )
+                    cyc_wspd = math.hypot(u_cyc, v_cyc)
                     u_wind += u_cyc
                     v_wind += v_cyc
 
@@ -462,10 +491,19 @@ class ReverseLagrangianBacktracker:
                     u_wind, v_wind, rng=self.rng
                 )
 
-                # 2. Surface ocean current with Ekman deflection
+                # 2. Surface ocean current, symmetric learned residual velocity & Ekman deflection
+                u_geo, v_geo = env.sample_ocean_current(p.current_lat, p.current_lon)
+                u_res, v_res = env.sample_residual_velocity(
+                    lat=p.current_lat,
+                    lon=p.current_lon,
+                    u_clim=u_geo,
+                    v_clim=v_geo,
+                    is_surface_exposed=1,
+                    active_cyclone_wind_ms=cyc_wspd,
+                )
                 u_curr, v_curr = compute_total_surface_drift_current(
-                    u_ocean_geostrophic=env.u_ocean_current_m_s,
-                    v_ocean_geostrophic=env.v_ocean_current_m_s,
+                    u_ocean_geostrophic=u_geo + u_res + p.u_current_anom,
+                    v_ocean_geostrophic=v_geo + v_res + p.v_current_anom,
                     u10_wind=u_wind_pert,
                     v10_wind=v_wind_pert,
                     latitude_deg=p.current_lat,

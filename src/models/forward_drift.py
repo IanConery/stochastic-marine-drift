@@ -10,7 +10,11 @@ import numpy as np
 from src.agents.schemas import EpistemicPrior
 from src.models.debris_field import DebrisField, estimate_debris_field
 from src.modules.collision import BathymetricGrid, check_particle_grounding
-from src.modules.current import compute_total_surface_drift_current
+from src.modules.current import (
+    OceanCurrentGrid,
+    compute_total_surface_drift_current,
+    interpolate_current_with_depth,
+)
 from src.modules.deep_water import simulate_3d_descent
 from src.modules.extreme_event import TropicalCyclone
 from src.modules.stokes import compute_stokes_drift_vector
@@ -49,6 +53,8 @@ class DriftParticle:
     seafloor_lat: Optional[float] = None
     seafloor_lon: Optional[float] = None
     debris_field: Optional[DebrisField] = None
+    u_current_anom: float = 0.0
+    v_current_anom: float = 0.0
 
     @property
     def is_terminal(self) -> bool:
@@ -70,9 +76,66 @@ class EnvironmentalConditions:
     water_depth_m: float = 800.0
     tide_height_m: float = 0.0
     bathymetry_source: Optional[Union[BathymetricGrid, Callable[[float, float], float]]] = None
+    current_source: Optional[Union[OceanCurrentGrid, Callable[[float, float], Tuple[float, float]]]] = None
+    month: Optional[int] = None
+    drift_residual_corrector: Optional[Any] = None
     active_cyclone: Optional[TropicalCyclone] = None
     deep_current_u_m_s: float = 0.05
     deep_current_v_m_s: float = -0.02
+
+    def sample_ocean_current(self, lat: float, lon: float) -> Tuple[float, float]:
+        """Sample background ocean current (u, v) in m/s at (lat, lon)."""
+        if self.current_source is None:
+            return self.u_ocean_current_m_s, self.v_ocean_current_m_s
+        if isinstance(self.current_source, OceanCurrentGrid):
+            return self.current_source.sample_velocity_bilinear(
+                lat=lat,
+                lon=lon,
+                month=self.month,
+                fallback=(self.u_ocean_current_m_s, self.v_ocean_current_m_s),
+            )
+        return self.current_source(lat, lon)
+
+    def sample_ocean_current_with_error(self, lat: float, lon: float) -> Tuple[float, float, float, float]:
+        """Sample background ocean current (u, v) and observational uncertainty (eU, eV) in m/s."""
+        if isinstance(self.current_source, OceanCurrentGrid):
+            return self.current_source.sample_velocity_and_error(
+                lat=lat,
+                lon=lon,
+                month=self.month,
+                fallback=(self.u_ocean_current_m_s, self.v_ocean_current_m_s),
+            )
+        u, v = self.sample_ocean_current(lat, lon)
+        return u, v, 0.0, 0.0
+
+    def sample_residual_velocity(
+        self,
+        lat: float,
+        lon: float,
+        u_clim: float,
+        v_clim: float,
+        is_surface_exposed: int = 1,
+        active_cyclone_wind_ms: float = 0.0,
+    ) -> Tuple[float, float]:
+        """Sample learned residual velocity correction (du, dv) in m/s when a corrector is attached."""
+        if self.drift_residual_corrector is None:
+            return 0.0, 0.0
+        if isinstance(self.bathymetry_source, BathymetricGrid):
+            local_depth = max(0.0, self.bathymetry_source.sample_depth_bilinear(lat, lon))
+        elif callable(self.bathymetry_source):
+            local_depth = max(0.0, float(self.bathymetry_source(lat, lon)))
+        else:
+            local_depth = float(self.water_depth_m)
+        return self.drift_residual_corrector.predict_velocity_correction(
+            lat=lat,
+            lon=lon,
+            month=self.month,
+            u_clim=u_clim,
+            v_clim=v_clim,
+            is_surface_exposed=is_surface_exposed,
+            water_depth_m=local_depth,
+            active_cyclone_wind_ms=active_cyclone_wind_ms,
+        )
 
 
 @dataclass
@@ -272,9 +335,9 @@ class ForwardDriftSimulator:
             threshold = 100.0 * float(self.rng.uniform(0.8, 1.2))
 
             initial_state = (
-                ParticleState.SAILING_DAMAGED
-                if self.enable_crew_behavior
-                else ParticleState.DERELICT_DEAD_DRIFT
+                ParticleState.DERELICT_DEAD_DRIFT
+                if (not self.enable_crew_behavior or self.initial_damage_fraction >= 0.70)
+                else ParticleState.SAILING_DAMAGED
             )
 
             p = DriftParticle(
@@ -388,6 +451,14 @@ class ForwardDriftSimulator:
             ForwardSimulationResult instance.
         """
         particles = self._initialize_particles(lkp_lat, lkp_lon)
+        if isinstance(env.current_source, OceanCurrentGrid):
+            for p in particles:
+                _, _, eu, ev = env.sample_ocean_current_with_error(p.lat, p.lon)
+                sig_u = min(0.20, max(0.01, eu))
+                sig_v = min(0.20, max(0.01, ev))
+                p.u_current_anom = float(self.rng.normal(0.0, sig_u))
+                p.v_current_anom = float(self.rng.normal(0.0, sig_v))
+
         total_seconds = total_hours * 3600.0
         num_steps = int(total_seconds / self.dt_seconds)
 
@@ -401,8 +472,10 @@ class ForwardDriftSimulator:
                 # 1. Environmental Winds & Hurricane Check
                 u_wind = env.u10_wind_m_s
                 v_wind = env.v10_wind_m_s
+                cyc_wspd = 0.0
                 if env.active_cyclone is not None:
                     u_cyc, v_cyc, _ = env.active_cyclone.evaluate_at_point(p.lat, p.lon)
+                    cyc_wspd = math.hypot(u_cyc, v_cyc)
                     u_wind += u_cyc
                     v_wind += v_cyc
 
@@ -429,10 +502,19 @@ class ForwardDriftSimulator:
                     wave_direction_deg=wave_dir,
                 )
 
-                # 3. Surface Currents & Ekman Deflection
+                # 3. Surface Currents, Learned Residual Velocity & Ekman Deflection
+                u_geo, v_geo = env.sample_ocean_current(p.lat, p.lon)
+                u_res, v_res = env.sample_residual_velocity(
+                    lat=p.lat,
+                    lon=p.lon,
+                    u_clim=u_geo,
+                    v_clim=v_geo,
+                    is_surface_exposed=1,
+                    active_cyclone_wind_ms=cyc_wspd,
+                )
                 u_curr, v_curr = compute_total_surface_drift_current(
-                    u_ocean_geostrophic=env.u_ocean_current_m_s,
-                    v_ocean_geostrophic=env.v_ocean_current_m_s,
+                    u_ocean_geostrophic=u_geo + u_res + p.u_current_anom,
+                    v_ocean_geostrophic=v_geo + v_res + p.v_current_anom,
                     u10_wind=u_wind_pert,
                     v10_wind=v_wind_pert,
                     latitude_deg=p.lat,
@@ -508,9 +590,15 @@ class ForwardDriftSimulator:
                         macro_archetype=macro_val,
                         dt_seconds=self.dt_seconds,
                     )
-                    if self.rng.random() < step_hazard:
+                    # Progressive flooding gate aligned with crew state machine (water ingress exceeds
+                    # pumps above 45% structural stress): intact hulls resist premature memoryless
+                    # foundering while flooded hulls ramp smoothly to full CoxPH hazard.
+                    damage_frac = min(1.0, max(0.0, p.cumulative_stress / max(1.0, p.stress_threshold)))
+                    flood_gate = ((damage_frac - 0.45) / 0.55) ** 2 if damage_frac > 0.45 else 0.0
+                    effective_hazard = step_hazard * flood_gate
+                    if self.rng.random() < effective_hazard or p.cumulative_stress >= p.stress_threshold:
                         should_founder = True
-                        p.terminal_info["survival_hazard_step"] = round(step_hazard, 6)
+                        p.terminal_info["survival_hazard_step"] = round(effective_hazard, 6)
                 else:
                     if p.cumulative_stress >= p.stress_threshold:
                         should_founder = True
@@ -520,12 +608,35 @@ class ForwardDriftSimulator:
                     water_depth = grounding_event.water_depth_m
 
                     # Execute 3D water column descent down to seafloor
+                    if env.current_source is not None:
+                        u_sps_surf, v_sps_surf = env.sample_ocean_current(p.lat, p.lon)
+                        u_sps_surf += p.u_current_anom
+                        v_sps_surf += p.v_current_anom
+
+                        def _descent_current_fn(
+                            _x: float,
+                            _y: float,
+                            z: float,
+                            us: float = u_sps_surf,
+                            vs: float = v_sps_surf,
+                        ) -> Tuple[float, float]:
+                            return interpolate_current_with_depth(
+                                depth_m=z,
+                                u_surface=us,
+                                v_surface=vs,
+                                u_deep=env.deep_current_u_m_s,
+                                v_deep=env.deep_current_v_m_s,
+                            )
+                    else:
+                        def _descent_current_fn(_x: float, _y: float, _z: float) -> Tuple[float, float]:
+                            return env.deep_current_u_m_s, env.deep_current_v_m_s
+
                     final_x_m, final_y_m, descent_time_s, _ = simulate_3d_descent(
                         sps_x_m=0.0,
                         sps_y_m=0.0,
                         seafloor_depth_m=max(10.0, water_depth),
                         profile=self.profile,
-                        current_field_fn=lambda _x, _y, _z: (env.deep_current_u_m_s, env.deep_current_v_m_s),
+                        current_field_fn=_descent_current_fn,
                     )
 
                     d_seafloor_lat, d_seafloor_lon = meters_to_lat_lon_offsets(final_x_m, final_y_m, p.lat)

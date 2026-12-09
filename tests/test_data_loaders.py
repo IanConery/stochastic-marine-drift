@@ -6,13 +6,16 @@ import pandas as pd
 import pytest
 
 from src.modules.collision import BathymetricGrid
+from src.modules.current import OceanCurrentGrid
 from src.modules.data_loaders import (
+    DEFAULT_CURRENTS_PATH,
     DEFAULT_ETOPO_PATH,
     DEFAULT_IBTRACS_PATH,
     build_monthly_storm_timeseries,
     ibtracs_row_to_cyclone,
     load_etopo_bathymetry,
     load_ibtracs_tracks,
+    load_ocean_currents,
     sample_bathymetry_features,
     summarize_site_cyclone_exposure,
 )
@@ -151,8 +154,8 @@ def test_real_noaa_loaders_integration():
 
 
 def test_reproduction_scripts_plan_and_urls(tmp_path: Path):
-    """Verify environmental URL builder and data reproduction planner work cleanly offline."""
-    from scripts.fetch_environmental_data import build_etopo1_url
+    """Verify environmental URL builders and data reproduction planner work cleanly offline."""
+    from scripts.fetch_environmental_data import build_currents_url, build_etopo1_url
     from scripts.reproduce_data import build_pipeline_commands
 
     url = build_etopo1_url(8.0, 36.0, -99.0, -54.0)
@@ -160,7 +163,15 @@ def test_reproduction_scripts_plan_and_urls(tmp_path: Path):
     assert "(8.0):1:(36.0)" in url
     assert "(-99.0):1:(-54.0)" in url
 
-    # On an empty directory (fresh clone), all four public pipeline stages should be planned
+    import urllib.parse
+
+    curr_url = build_currents_url(8.0, 36.0, -99.0, -54.0)
+    assert "drifter_monthlymeans.nc" in curr_url
+    decoded_curr_url = urllib.parse.unquote(curr_url)
+    assert "U[(0):1:(11)][(-99.0):1:(-54.0)][(8.0):1:(36.0)]" in decoded_curr_url
+    assert "eV[" in decoded_curr_url
+
+    # On an empty directory (fresh clone), all four public pipeline commands should be planned
     cmds_fresh = build_pipeline_commands(root=tmp_path)
     joined = [" ".join(c) for _, c in cmds_fresh]
     assert any("fetch_environmental_data.py" in c for c in joined)
@@ -178,3 +189,67 @@ def test_reproduction_scripts_plan_and_urls(tmp_path: Path):
     assert any("wikidata_backfill" in c for c in joined_wiki)
     assert any("retrain_pipeline" in c for c in joined_wiki)
     assert any("build_notebooks.py" in c for c in joined_wiki)
+
+
+def test_ocean_current_grid_bilinear_and_coastal_nan_handling(tmp_path: Path):
+    """Verify OceanCurrentGrid transposes NetCDF dims, interpolates bilinearly, and handles coastal NaNs."""
+    import xarray as xr
+
+    lats = np.array([24.0, 24.5, 25.0])
+    lons = np.array([-82.0, -81.5, -81.0])
+    months = np.arange(12, dtype=np.int32)
+    # Build synthetic NetCDF in NOAA AOML dim order: (ClimatologicalMonth, longitude, latitude)
+    u = np.full((12, 3, 3), 0.40, dtype=np.float64)
+    v = np.full((12, 3, 3), 0.20, dtype=np.float64)
+    # Month index 8 (September) has stronger northward Florida Current on the east edge
+    v[8, 2, :] = 1.00
+    # Mask NW corner as coastal land NaN
+    u[:, 0, 2] = np.nan
+    v[:, 0, 2] = np.nan
+    eu = np.full((12, 3, 3), 0.05, dtype=np.float64)
+    ev = np.full((12, 3, 3), 0.06, dtype=np.float64)
+
+    nc_path = tmp_path / "synthetic_currents.nc"
+    ds = xr.Dataset(
+        {
+            "U": (("ClimatologicalMonth", "longitude", "latitude"), u),
+            "V": (("ClimatologicalMonth", "longitude", "latitude"), v),
+            "eU": (("ClimatologicalMonth", "longitude", "latitude"), eu),
+            "eV": (("ClimatologicalMonth", "longitude", "latitude"), ev),
+        },
+        coords={"ClimatologicalMonth": months, "longitude": lons, "latitude": lats},
+    )
+    ds.to_netcdf(nc_path)
+
+    grid = load_ocean_currents(nc_path)
+    assert isinstance(grid, OceanCurrentGrid)
+    assert grid.u_m_s.shape == (12, 3, 3)
+
+    # Midpoint in September between lon=-81.5 (v=0.20) and lon=-81.0 (v=1.00) -> v=0.60
+    u_mid, v_mid, eu_mid, ev_mid = grid.sample_velocity_and_error(24.25, -81.25, month=9)
+    assert u_mid == pytest.approx(0.40, abs=1e-6)
+    assert v_mid == pytest.approx(0.60, abs=1e-6)
+    assert eu_mid == pytest.approx(0.05, abs=1e-6)
+    assert ev_mid == pytest.approx(0.06, abs=1e-6)
+
+    # Coastal masked NW corner must fall back smoothly to nearest valid ocean cell (finite, attenuated)
+    u_coast, v_coast = grid.sample_velocity_bilinear(25.0, -82.0, month=9)
+    assert np.isfinite(u_coast) and np.isfinite(v_coast)
+    assert 0.0 < u_coast < 0.40
+
+
+@pytest.mark.skipif(
+    not Path(DEFAULT_CURRENTS_PATH).exists(),
+    reason="Local NOAA AOML monthly currents NetCDF not downloaded",
+)
+def test_real_noaa_aoml_currents_integration():
+    """Verify downloaded NOAA AOML monthly currents capture Florida Straits flow and coastal stability."""
+    grid = load_ocean_currents(DEFAULT_CURRENTS_PATH)
+    assert grid.u_m_s.shape[0] == 12
+    # Florida Straits core flows strongly northward/northeastward (> 0.6 m/s)
+    u_fs, v_fs = grid.sample_velocity_bilinear(24.50, -80.20, month=9)
+    assert v_fs > 0.6
+    assert u_fs > 0.2
+    # Marquesas Keys shallow cell (masked in 0.25-deg grid) returns finite interpolated/attenuated flow
+    u_mk, v_mk = grid.sample_velocity_bilinear(24.53, -82.25, month=9)
+    assert np.isfinite(u_mk) and np.isfinite(v_mk)

@@ -4,18 +4,22 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from src.models.backtrack import ReverseLagrangianBacktracker
 from src.models.bidirectional_search import (
+    DEFAULT_FOUNDERING_MODEL_PATH,
     compute_kde_joint_closure,
     resolve_historical_cyclone,
     run_pinn_ode_reverse_check,
 )
-from src.models.forward_drift import EnvironmentalConditions
+from src.models.drift_residual import DEFAULT_DRIFT_RESIDUAL_PATH, DriftResidualCorrector
+from src.models.forward_drift import EnvironmentalConditions, ForwardDriftSimulator
 from src.models.validation import (
     EXPANDED_HISTORICAL_BENCHMARKS,
     MISSING_HISTORICAL_WRECKS,
     HistoricalBenchmarkRunner,
 )
-from src.modules.data_loaders import DEFAULT_ETOPO_PATH, DEFAULT_IBTRACS_PATH
+from src.modules.current import OceanCurrentGrid
+from src.modules.data_loaders import DEFAULT_CURRENTS_PATH, DEFAULT_ETOPO_PATH, DEFAULT_IBTRACS_PATH
 from src.profiles.presets import SPANISH_GALLEON_1620
 
 
@@ -71,10 +75,16 @@ def test_real_ibtracs_resolution_and_genuine_seafloor_termination():
 
     runner = HistoricalBenchmarkRunner(num_particles=40, dt_seconds=300.0, use_real_etopo=True, use_real_ibtracs=True, run_pinn_check=False)
 
-    # Shallow reef case must genuinely ground on real ETOPO1
+    # Shallow reef case must genuinely ground on real ETOPO1 and use real NOAA AOML currents when present
     atocha_res = runner.run_case(EXPANDED_HISTORICAL_BENCHMARKS["atocha"], rng_seed=42)
     assert atocha_res.bidirectional is not None
     assert atocha_res.bidirectional.bathymetry_source_label == "noaa_etopo1"
+    if Path(DEFAULT_CURRENTS_PATH).exists():
+        assert atocha_res.bidirectional.current_source_label == "noaa_aoml_gdp_m09"
+    if Path(DEFAULT_FOUNDERING_MODEL_PATH).exists():
+        assert atocha_res.bidirectional.survival_model_label == "cox_ph_survival"
+    if Path(DEFAULT_DRIFT_RESIDUAL_PATH).exists():
+        assert atocha_res.bidirectional.drift_residual_label == "gdp_ridge"
     assert atocha_res.bidirectional.grounded_count > 0
     assert atocha_res.bidirectional.kde_closure is not None
     assert atocha_res.bidirectional.kde_closure.has_overlap is True
@@ -115,3 +125,93 @@ def test_expanded_cohort_and_missing_wrecks_end_to_end():
     ftypes = {f["properties"]["feature_type"] for f in gj["features"]}
     assert "search_contour_95_polygon" in ftypes
     assert "predicted_map_centroid" in ftypes
+
+
+def test_forward_drift_uses_spatially_varying_current_grid():
+    """Verify ForwardDriftSimulator responds to a spatially varying OceanCurrentGrid."""
+    lats = np.array([24.0, 25.0, 26.0])
+    lons = np.array([-82.0, -81.0, -80.0])
+    # Strong northward current (+1.5 m/s) in static 2D grid vs zero scalar current
+    grid = OceanCurrentGrid(
+        lats=lats,
+        lons=lons,
+        u_m_s=np.zeros((3, 3)),
+        v_m_s=np.full((3, 3), 1.5),
+    )
+    env_scalar = EnvironmentalConditions(
+        u10_wind_m_s=0.0, v10_wind_m_s=0.0, u_ocean_current_m_s=0.0, v_ocean_current_m_s=0.0,
+        wave_height_hs_m=0.2, water_depth_m=500.0,
+    )
+    env_grid = EnvironmentalConditions(
+        u10_wind_m_s=0.0, v10_wind_m_s=0.0, u_ocean_current_m_s=0.0, v_ocean_current_m_s=0.0,
+        wave_height_hs_m=0.2, water_depth_m=500.0, current_source=grid,
+    )
+    sim_s = ForwardDriftSimulator(profile=SPANISH_GALLEON_1620, num_particles=10, dt_seconds=600.0, rng_seed=1)
+    sim_g = ForwardDriftSimulator(profile=SPANISH_GALLEON_1620, num_particles=10, dt_seconds=600.0, rng_seed=1)
+    res_s = sim_s.run(24.5, -81.0, total_hours=4.0, env=env_scalar)
+    res_g = sim_g.run(24.5, -81.0, total_hours=4.0, env=env_grid)
+
+    mean_lat_s = float(np.mean([p.lat for p in res_s.particles]))
+    mean_lat_g = float(np.mean([p.lat for p in res_g.particles]))
+    # 4 hours at 1.5 m/s ≈ 21.6 km ≈ +0.19 deg northward relative to zero-current baseline
+    assert mean_lat_g - mean_lat_s > 0.15
+
+
+def test_drift_residual_corrector_fit_serialization_and_symmetric_coupling(tmp_path: Path):
+    """Verify DriftResidualCorrector trains cleanly, serializes via state dict, bounds corrections, and couples forward/backward."""
+    import pandas as pd
+
+    rng = np.random.default_rng(7)
+    n = 120
+    drifter_ids = [f"B{i // 10:02d}" for i in range(n)]
+    dt_s = 24.0 * 3600.0
+    s2_dx = rng.normal(12000.0, 5000.0, n)
+    s2_dy = rng.normal(6000.0, 5000.0, n)
+    # Inject a systematic +0.15 m/s eastward residual bias
+    true_dx = s2_dx + 0.15 * dt_s + rng.normal(0.0, 1000.0, n)
+    true_dy = s2_dy - 0.05 * dt_s + rng.normal(0.0, 1000.0, n)
+
+    gdp = pd.DataFrame({
+        "drifter_id": drifter_ids,
+        "duration_hours": np.full(n, 24.0),
+        "start_lat": rng.uniform(18.0, 28.0, n),
+        "start_lon": rng.uniform(-88.0, -70.0, n),
+        "season_sin": rng.uniform(-1.0, 1.0, n),
+        "season_cos": rng.uniform(-1.0, 1.0, n),
+        "is_undrogued": rng.integers(0, 2, n),
+        "etopo_depth_m": rng.uniform(100.0, 3000.0, n),
+        "seafloor_slope_deg": rng.uniform(0.05, 1.0, n),
+        "dist_to_coast_km": rng.uniform(15.0, 200.0, n),
+        "active_cyclone_wind_ms": np.zeros(n),
+        "phys_s2_dx_m": s2_dx,
+        "phys_s2_dy_m": s2_dy,
+        "true_dx_m": true_dx,
+        "true_dy_m": true_dy,
+        "partition": ["train" if int(d[1:]) < 9 else "test" for d in drifter_ids],
+    })
+
+    model = DriftResidualCorrector(backend="ridge", max_correction_m_s=0.25).fit(gdp, n_splits=3)
+    assert model.is_fitted
+    assert model.metrics["holdout_corrected_mean_err_km"] < model.metrics["holdout_s2_mean_err_km"]
+
+    out_pkl = tmp_path / "resid.pkl"
+    model.save(out_pkl)
+    reloaded = DriftResidualCorrector.load(out_pkl)
+    du1, dv1 = model.predict_velocity_correction(24.5, -81.0, 9, 0.2, 0.1)
+    du2, dv2 = reloaded.predict_velocity_correction(24.5, -81.0, 9, 0.2, 0.1)
+    assert du1 == pytest.approx(du2, abs=1e-10)
+    assert dv1 == pytest.approx(dv2, abs=1e-10)
+    assert np.hypot(du1, dv1) <= 0.25 + 1e-9
+    assert du1 > 0.05  # Learned positive eastward bias
+
+    # Verify symmetric forward (+du) and backward (-du) effect
+    env_no = EnvironmentalConditions(u10_wind_m_s=0.0, v10_wind_m_s=0.0, u_ocean_current_m_s=0.0, v_ocean_current_m_s=0.0, wave_height_hs_m=0.1, water_depth_m=500.0)
+    env_yes = EnvironmentalConditions(u10_wind_m_s=0.0, v10_wind_m_s=0.0, u_ocean_current_m_s=0.0, v_ocean_current_m_s=0.0, wave_height_hs_m=0.1, water_depth_m=500.0, drift_residual_corrector=reloaded)
+
+    fwd_no = ForwardDriftSimulator(profile=SPANISH_GALLEON_1620, num_particles=8, dt_seconds=600.0, rng_seed=5).run(24.5, -81.0, 6.0, env_no)
+    fwd_yes = ForwardDriftSimulator(profile=SPANISH_GALLEON_1620, num_particles=8, dt_seconds=600.0, rng_seed=5).run(24.5, -81.0, 6.0, env_yes)
+    assert float(np.mean([p.lon for p in fwd_yes.particles])) > float(np.mean([p.lon for p in fwd_no.particles]))
+
+    bwd_no = ReverseLagrangianBacktracker(profile=SPANISH_GALLEON_1620, num_particles=8, dt_seconds=600.0, rng_seed=5).run(24.5, -81.0, 5.0, 6.0, env_no)
+    bwd_yes = ReverseLagrangianBacktracker(profile=SPANISH_GALLEON_1620, num_particles=8, dt_seconds=600.0, rng_seed=5).run(24.5, -81.0, 5.0, 6.0, env_yes)
+    assert float(np.mean([p.current_lon for p in bwd_yes.valid_particles])) < float(np.mean([p.current_lon for p in bwd_no.valid_particles]))

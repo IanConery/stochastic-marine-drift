@@ -200,6 +200,14 @@ def extract_features_from_corpus(
         raw_duration = float(rng.exponential(scale=1.0 / max(1e-4, hazard_rate)))
         duration = float(np.clip(raw_duration, 0.5, 48.0))
 
+        coord_source = item.get("coord_source") or ("unknown" if lat is not None and lon is not None else "missing")
+        has_precise_coords = bool(
+            item.get(
+                "has_precise_wreck_coords",
+                (coord_source != "gazetteer") and (lat is not None and lon is not None),
+            )
+        )
+
         records.append({
             "vessel_name": title,
             "vessel_subtype": arch,
@@ -216,6 +224,8 @@ def extract_features_from_corpus(
             "cumulative_stress": round(cumulative_stress, 2),
             "water_depth_m": round(max(1.0, depth), 1),
             "used_real_noaa_env": used_real_noaa,
+            "coord_source": coord_source,
+            "has_precise_wreck_coords": has_precise_coords,
             "lon": lon,
             "lat": lat,
         })
@@ -230,6 +240,10 @@ def run_backtrack_for_training_wrecks(
     """Execute Lagrangian backtracker on training wrecks with valid coordinates to compute SPS coordinates."""
     backtrack_results = []
     spatial_cases = train_df[train_df["lat"].notna() & train_df["lon"].notna()]
+    if "has_precise_wreck_coords" in spatial_cases.columns:
+        precise_cases = spatial_cases[spatial_cases["has_precise_wreck_coords"].astype(bool)]
+        if not precise_cases.empty:
+            spatial_cases = precise_cases
     cases_to_run = spatial_cases.head(max_cases)
 
     for idx, row in cases_to_run.iterrows():
@@ -363,7 +377,12 @@ def retrain_models(
 
     # Evaluate actual Search Area Reduction (SAR) by running backtracker ensembles on spatial holdout cases
     sar_reductions = []
-    spatial_test = test_df[test_df["lat"].notna() & test_df["lon"].notna()].head(12)
+    spatial_test = test_df[test_df["lat"].notna() & test_df["lon"].notna()]
+    if "has_precise_wreck_coords" in spatial_test.columns:
+        precise_test = spatial_test[spatial_test["has_precise_wreck_coords"].astype(bool)]
+        if not precise_test.empty:
+            spatial_test = precise_test
+    spatial_test = spatial_test.head(12)
     for idx, row in spatial_test.iterrows():
         profile = map_archetype_to_profile(row["macro_archetype"])
         bt = ReverseLagrangianBacktracker(
@@ -451,6 +470,24 @@ def retrain_models(
     os.makedirs(os.path.dirname(os.path.abspath(metrics_out)), exist_ok=True)
     with open(metrics_out, "w", encoding="utf-8") as f:
         json.dump(metrics.to_dict(), f, indent=2)
+
+    # Also refresh climatological drift residual velocity corrector if NOAA GDP pairs exist
+    from src.models.drift_residual import (
+        DEFAULT_DRIFT_RESIDUAL_PATH,
+        DEFAULT_GDP_PAIRS_PATH,
+        train_and_save_drift_residual_corrector,
+    )
+    from src.modules.data_loaders import resolve_data_path
+
+    gdp_path = resolve_data_path(DEFAULT_GDP_PAIRS_PATH)
+    if gdp_path.exists():
+        resid_out = os.path.join(os.path.dirname(os.path.abspath(foundering_out)), os.path.basename(DEFAULT_DRIFT_RESIDUAL_PATH))
+        resid_model = train_and_save_drift_residual_corrector(gdp_csv=gdp_path, output_path=resid_out)
+        logger.info(
+            "Saved climatological drift residual corrector -> %s (holdout R2=%.4f)",
+            resid_out,
+            resid_model.metrics.get("holdout_corrected_r2", 0.0),
+        )
 
     logger.info("=== Supervised Retraining Evaluation Summary ===")
     logger.info(f"Train / Test Split: {metrics.train_count} train / {metrics.test_count} test")

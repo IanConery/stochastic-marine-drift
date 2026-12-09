@@ -28,19 +28,25 @@ from src.models.backtrack import (
     IntersectionResult,
     ReverseLagrangianBacktracker,
 )
+from src.models.drift_residual import DEFAULT_DRIFT_RESIDUAL_PATH, DriftResidualCorrector
 from src.models.forward_drift import (
     EnvironmentalConditions,
     ForwardDriftSimulator,
     ForwardSimulationResult,
 )
+from src.models.foundering import DynamicFounderingModel
 from src.models.neural_ode import PhysicsInformedNeuralODE
 from src.modules.collision import BathymetricGrid
+from src.modules.current import OceanCurrentGrid
 from src.modules.data_loaders import (
+    DEFAULT_CURRENTS_PATH,
     DEFAULT_ETOPO_PATH,
     DEFAULT_IBTRACS_PATH,
     ibtracs_row_to_cyclone,
     load_etopo_bathymetry,
     load_ibtracs_tracks,
+    load_ocean_currents,
+    resolve_data_path,
 )
 from src.modules.deep_water import simulate_3d_descent
 from src.modules.extreme_event import TropicalCyclone
@@ -63,7 +69,7 @@ _ENV_CACHE: Dict[str, Any] = {}
 
 def get_cached_etopo_grid(etopo_path: str | Path = DEFAULT_ETOPO_PATH) -> Optional[BathymetricGrid]:
     """Load and cache the real NOAA ETOPO1 Caribbean bathymetry grid if present on disk."""
-    path = Path(etopo_path)
+    path = resolve_data_path(etopo_path)
     key = f"etopo:{path.resolve()}"
     if key in _ENV_CACHE:
         return _ENV_CACHE[key]
@@ -76,7 +82,7 @@ def get_cached_etopo_grid(etopo_path: str | Path = DEFAULT_ETOPO_PATH) -> Option
 
 def get_cached_ibtracs(ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH) -> Any:
     """Load and cache the real NOAA IBTrACS North Atlantic track table if present on disk."""
-    path = Path(ibtracs_path)
+    path = resolve_data_path(ibtracs_path)
     key = f"ibtracs:{path.resolve()}"
     if key in _ENV_CACHE:
         return _ENV_CACHE[key]
@@ -85,6 +91,67 @@ def get_cached_ibtracs(ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH) -> Any:
     tracks = load_ibtracs_tracks(path)
     _ENV_CACHE[key] = tracks
     return tracks
+
+
+DEFAULT_FOUNDERING_MODEL_PATH = "data/processed/foundering_model.pkl"
+
+
+def get_cached_current_grid(currents_path: str | Path = DEFAULT_CURRENTS_PATH) -> Optional[OceanCurrentGrid]:
+    """Load and cache the NOAA AOML monthly surface current climatology grid if present on disk."""
+    path = resolve_data_path(currents_path)
+    key = f"currents:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    grid = load_ocean_currents(path)
+    _ENV_CACHE[key] = grid
+    return grid
+
+
+def get_cached_survival_model(
+    model_path: str | Path = DEFAULT_FOUNDERING_MODEL_PATH,
+) -> Optional[DynamicFounderingModel]:
+    """Load and cache the fitted CoxPH DynamicFounderingModel if present on disk."""
+    path = resolve_data_path(model_path)
+    key = f"survival:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    model = DynamicFounderingModel.load(str(path))
+    _ENV_CACHE[key] = model
+    return model
+
+
+def get_cached_drift_residual_model(
+    model_path: str | Path = DEFAULT_DRIFT_RESIDUAL_PATH,
+) -> Optional[DriftResidualCorrector]:
+    """Load and cache the fitted DriftResidualCorrector if present on disk."""
+    path = resolve_data_path(model_path)
+    key = f"drift_resid:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    model = DriftResidualCorrector.load(path)
+    _ENV_CACHE[key] = model
+    return model
+
+
+def _parse_month_from_iso(loss_date_iso: Optional[str]) -> Optional[int]:
+    """Extract calendar month (1..12) from an ISO date string like '1857-09-12'."""
+    if not loss_date_iso:
+        return None
+    parts = loss_date_iso.strip().split("-")
+    if len(parts) >= 2:
+        try:
+            m = int(parts[1])
+            if 1 <= m <= 12:
+                return m
+        except ValueError:
+            return None
+    return None
 
 
 def resolve_historical_cyclone(
@@ -216,6 +283,9 @@ class BiDirectionalSearchResult:
     roundtrip_sps_lat: Optional[float] = None
     roundtrip_sps_lon: Optional[float] = None
     roundtrip_lkp_error_km: Optional[float] = None
+    current_source_label: str = "scalar"
+    survival_model_label: str = "structural_fatigue"
+    drift_residual_label: str = "none"
 
     def summary_row(self) -> Dict[str, Any]:
         """Return a flat tabular summary dict for DataFrames and JSON reports."""
@@ -224,6 +294,9 @@ class BiDirectionalSearchResult:
             "year": self.year,
             "storm_source": self.storm_source,
             "bathymetry": self.bathymetry_source_label,
+            "currents": self.current_source_label,
+            "survival_model": self.survival_model_label,
+            "drift_residual": self.drift_residual_label,
             "grounded_pct": round(100.0 * self.grounded_count / max(1, self.forward_result.total_count), 1),
             "foundered_pct": round(100.0 * self.foundered_count / max(1, self.forward_result.total_count), 1),
             "terminal_pct": round(self.terminal_fraction_pct, 1),
@@ -443,12 +516,16 @@ def run_pinn_ode_reverse_check(
 
     t_span = torch.linspace(0.0, duration_hours * 3600.0, steps)
     x0 = torch.tensor([[0.0, 0.0]], dtype=torch.float32)
+    mid_lat = 0.5 * (start_lat + end_lat)
+    mid_lon = 0.5 * (start_lon + end_lon)
+    u_curr_mid, v_curr_mid = env.sample_ocean_current(mid_lat, mid_lon)
+    u_res_mid, v_res_mid = env.sample_residual_velocity(mid_lat, mid_lon, u_curr_mid, v_curr_mid)
     u_env = torch.tensor(
         [[
             env.u10_wind_m_s,
             env.v10_wind_m_s,
-            env.u_ocean_current_m_s,
-            env.v_ocean_current_m_s,
+            u_curr_mid + u_res_mid,
+            v_curr_mid + v_res_mid,
             env.wave_height_hs_m,
             env.wave_period_tp_s,
         ]],
@@ -491,17 +568,29 @@ class BiDirectionalSearchEngine:
         dt_seconds: float = 300.0,
         use_real_etopo: bool = True,
         use_real_ibtracs: bool = True,
+        use_real_currents: bool = True,
+        use_survival_model: bool = True,
+        use_drift_residual: bool = True,
         run_pinn_check: bool = True,
         etopo_path: str | Path = DEFAULT_ETOPO_PATH,
         ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
+        currents_path: str | Path = DEFAULT_CURRENTS_PATH,
+        survival_model_path: str | Path = DEFAULT_FOUNDERING_MODEL_PATH,
+        drift_residual_path: str | Path = DEFAULT_DRIFT_RESIDUAL_PATH,
     ) -> None:
         self.num_particles = num_particles
         self.dt_seconds = dt_seconds
         self.use_real_etopo = use_real_etopo
         self.use_real_ibtracs = use_real_ibtracs
+        self.use_real_currents = use_real_currents
+        self.use_survival_model = use_survival_model
+        self.use_drift_residual = use_drift_residual
         self.run_pinn_check = run_pinn_check
         self.etopo_path = etopo_path
         self.ibtracs_path = ibtracs_path
+        self.currents_path = currents_path
+        self.survival_model_path = survival_model_path
+        self.drift_residual_path = drift_residual_path
 
     def _resolve_bathymetry(
         self,
@@ -515,6 +604,20 @@ class BiDirectionalSearchEngine:
             if grid is not None:
                 return grid, "noaa_etopo1"
         return None, f"scalar_{fallback_depth_m:.0f}m"
+
+    def _resolve_currents(
+        self,
+        custom_currents: Optional[Union[OceanCurrentGrid, Callable[[float, float], Tuple[float, float]]]],
+        month: Optional[int],
+    ) -> Tuple[Optional[Union[OceanCurrentGrid, Callable[[float, float], Tuple[float, float]]]], str]:
+        if custom_currents is not None:
+            return custom_currents, "custom_current_field"
+        if self.use_real_currents:
+            grid = get_cached_current_grid(self.currents_path)
+            if grid is not None:
+                tag = f"noaa_aoml_gdp_m{month:02d}" if month is not None else "noaa_aoml_gdp_annual"
+                return grid, tag
+        return None, "scalar"
 
     def run_search(
         self,
@@ -539,6 +642,8 @@ class BiDirectionalSearchEngine:
         loss_date_iso: Optional[str] = None,
         historical_storm: Optional[TropicalCyclone] = None,
         bathymetry_source: Optional[Union[BathymetricGrid, Callable[[float, float], float]]] = None,
+        current_source: Optional[Union[OceanCurrentGrid, Callable[[float, float], Tuple[float, float]]]] = None,
+        month: Optional[int] = None,
         downstream_evidence: Optional[DownstreamEvidence] = None,
         ground_truth_lat: Optional[float] = None,
         ground_truth_lon: Optional[float] = None,
@@ -546,8 +651,14 @@ class BiDirectionalSearchEngine:
         rng_seed: int = 42,
     ) -> BiDirectionalSearchResult:
         """Run coupled Forward + Backward + KDE Closure search (strictly blind to ground_truth during search)."""
-        # 1. Resolve real NOAA ETOPO1 bathymetry and real NOAA IBTrACS / historical storm
+        # 1. Resolve NOAA ETOPO1 bathymetry, NOAA AOML surface currents, and NOAA IBTrACS / historical storm
+        resolved_month = month if month is not None else _parse_month_from_iso(loss_date_iso)
         bathy_src, bathy_label = self._resolve_bathymetry(bathymetry_source, water_depth_m)
+        curr_src, curr_label = self._resolve_currents(current_source, resolved_month)
+        surv_model = get_cached_survival_model(self.survival_model_path) if self.use_survival_model else None
+        surv_label = "cox_ph_survival" if surv_model is not None else "structural_fatigue"
+        resid_model = get_cached_drift_residual_model(self.drift_residual_path) if self.use_drift_residual else None
+        resid_label = f"gdp_{resid_model.backend}" if resid_model is not None else "none"
         if self.use_real_ibtracs:
             storm, storm_source = resolve_historical_cyclone(
                 year=year,
@@ -570,6 +681,9 @@ class BiDirectionalSearchEngine:
             wave_period_tp_s=wave_period_tp_s,
             water_depth_m=water_depth_m,
             bathymetry_source=bathy_src,
+            current_source=curr_src,
+            month=resolved_month,
+            drift_residual_corrector=resid_model,
             active_cyclone=storm,
             deep_current_u_m_s=deep_current_u_m_s,
             deep_current_v_m_s=deep_current_v_m_s,
@@ -579,6 +693,7 @@ class BiDirectionalSearchEngine:
         fwd_sim = ForwardDriftSimulator(
             profile=profile,
             prior=prior,
+            survival_model=surv_model,
             dt_seconds=self.dt_seconds,
             num_particles=self.num_particles,
             enable_crew_behavior=True,
@@ -597,9 +712,10 @@ class BiDirectionalSearchEngine:
         floating_n = len(fwd_res.active_particles)
         terminal_pct = 100.0 * (grounded_n + foundered_n) / max(1, fwd_res.total_count)
 
-        # Prefer genuinely terminated seafloor positions whenever >= 20% of ensemble terminated
+        # Prefer genuinely terminated seafloor positions whenever enough particles terminated for stable 2D KDE
         terminal_particles = [p for p in fwd_res.particles if p.is_terminal]
-        eval_particles = terminal_particles if len(terminal_particles) >= max(5, int(0.2 * fwd_res.total_count)) else fwd_res.particles
+        min_term = min(fwd_res.total_count, max(12, int(0.25 * fwd_res.total_count)))
+        eval_particles = terminal_particles if len(terminal_particles) >= min_term else fwd_res.particles
         fwd_lats = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in eval_particles]
         fwd_lons = [p.seafloor_lon if p.seafloor_lon is not None else p.lon for p in eval_particles]
 
@@ -817,4 +933,7 @@ class BiDirectionalSearchEngine:
             roundtrip_sps_lat=rt_sps_lat,
             roundtrip_sps_lon=rt_sps_lon,
             roundtrip_lkp_error_km=rt_lkp_err,
+            current_source_label=curr_label,
+            survival_model_label=surv_label,
+            drift_residual_label=resid_label,
         )

@@ -10,11 +10,23 @@ from scipy.spatial import cKDTree
 import xarray as xr
 
 from src.modules.collision import BathymetricGrid
+from src.modules.current import OceanCurrentGrid
 from src.modules.extreme_event import TropicalCyclone
 from src.utils.geo import METERS_PER_DEGREE_LAT, knots_to_m_s
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ETOPO_PATH = "data/raw/environmental/caribbean_etopo1.nc"
 DEFAULT_IBTRACS_PATH = "data/raw/environmental/ibtracs.NA.list.v04r01.csv"
+DEFAULT_CURRENTS_PATH = "data/raw/environmental/caribbean_currents_monthly.nc"
+
+
+def resolve_data_path(path: str | Path) -> Path:
+    """Resolve a data path relative to the current directory first, then the repository root."""
+    p = Path(path)
+    if p.exists() or p.is_absolute():
+        return p
+    candidate = REPO_ROOT / p
+    return candidate if candidate.exists() else p
 
 # Caribbean, Gulf of Mexico, Florida Straits, Bahamas & Bermuda bounding box
 CARIBBEAN_BOUNDS = (8.0, 36.0, -99.0, -54.0)
@@ -29,7 +41,7 @@ def load_etopo_bathymetry(nc_path: str | Path = DEFAULT_ETOPO_PATH) -> Bathymetr
     Returns:
         BathymetricGrid with positive submerged depth (m) and <= 0 for land.
     """
-    path = Path(nc_path)
+    path = resolve_data_path(nc_path)
     if not path.exists():
         raise FileNotFoundError(f"Bathymetry NetCDF file not found: {path}")
 
@@ -58,6 +70,89 @@ def load_etopo_bathymetry(nc_path: str | Path = DEFAULT_ETOPO_PATH) -> Bathymetr
     # Convert elevation (negative below sea level) to positive water depth
     depth_matrix_m = -elev
     return BathymetricGrid(lats=lats, lons=lons, depth_matrix_m=depth_matrix_m)
+
+
+def load_ocean_currents(nc_path: str | Path = DEFAULT_CURRENTS_PATH) -> OceanCurrentGrid:
+    """Load a monthly or static gridded ocean surface current NetCDF into an OceanCurrentGrid.
+
+    Handles NOAA AOML Global Drifter Program climatology (``drifter_monthlymeans.nc``, which stores
+    dimensions as ``(ClimatologicalMonth, longitude, latitude)``) as well as CF-standard
+    ``(month/time, latitude, longitude)`` or static 2D ``(latitude, longitude)`` layouts.
+
+    Args:
+        nc_path: Path to NetCDF file containing zonal (``U``/``u``) and meridional (``V``/``v``)
+            current velocities in m/s.
+
+    Returns:
+        OceanCurrentGrid standardized to ascending ``lats``, ascending ``lons``, and
+        ``(month, lat, lon)`` or ``(lat, lon)`` array layout.
+    """
+    path = resolve_data_path(nc_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Ocean currents NetCDF file not found: {path}")
+
+    with xr.open_dataset(path) as ds:
+        lat_name = next((c for c in ("latitude", "lat", "Latitude") if c in ds.coords or c in ds.dims), None)
+        lon_name = next((c for c in ("longitude", "lon", "Longitude") if c in ds.coords or c in ds.dims), None)
+        if lat_name is None or lon_name is None:
+            raise ValueError(f"Could not locate latitude/longitude coordinates in {list(ds.coords)}")
+
+        u_name = next((v for v in ("U", "u", "uo", "u_current") if v in ds.data_vars), None)
+        v_name = next((v for v in ("V", "v", "vo", "v_current") if v in ds.data_vars), None)
+        if u_name is None or v_name is None:
+            raise ValueError(f"Could not locate U/V velocity variables in {list(ds.data_vars)}")
+
+        eu_name = next((v for v in ("eU", "eu", "u_err") if v in ds.data_vars), None)
+        ev_name = next((v for v in ("eV", "ev", "v_err") if v in ds.data_vars), None)
+
+        u_da = ds[u_name]
+        v_da = ds[v_name]
+        extra_dims = [d for d in u_da.dims if d not in (lat_name, lon_name)]
+        target_dims = tuple(extra_dims[:1]) + (lat_name, lon_name)
+
+        u_arr = np.asarray(u_da.transpose(*target_dims).values, dtype=np.float64)
+        v_arr = np.asarray(v_da.transpose(*target_dims).values, dtype=np.float64)
+        eu_arr = (
+            np.asarray(ds[eu_name].transpose(*target_dims).values, dtype=np.float64)
+            if eu_name is not None
+            else None
+        )
+        ev_arr = (
+            np.asarray(ds[ev_name].transpose(*target_dims).values, dtype=np.float64)
+            if ev_name is not None
+            else None
+        )
+        lats = np.asarray(ds[lat_name].values, dtype=np.float64)
+        lons = np.asarray(ds[lon_name].values, dtype=np.float64)
+
+    # Ensure strictly ascending coordinates along lat/lon axes
+    lat_axis = -2
+    lon_axis = -1
+    if lats[0] > lats[-1]:
+        lats = lats[::-1]
+        u_arr = np.flip(u_arr, axis=lat_axis)
+        v_arr = np.flip(v_arr, axis=lat_axis)
+        if eu_arr is not None:
+            eu_arr = np.flip(eu_arr, axis=lat_axis)
+        if ev_arr is not None:
+            ev_arr = np.flip(ev_arr, axis=lat_axis)
+    if lons[0] > lons[-1]:
+        lons = lons[::-1]
+        u_arr = np.flip(u_arr, axis=lon_axis)
+        v_arr = np.flip(v_arr, axis=lon_axis)
+        if eu_arr is not None:
+            eu_arr = np.flip(eu_arr, axis=lon_axis)
+        if ev_arr is not None:
+            ev_arr = np.flip(ev_arr, axis=lon_axis)
+
+    return OceanCurrentGrid(
+        lats=lats,
+        lons=lons,
+        u_m_s=u_arr,
+        v_m_s=v_arr,
+        eu_m_s=eu_arr,
+        ev_m_s=ev_arr,
+    )
 
 
 def sample_bathymetry_features(
@@ -245,7 +340,7 @@ def load_ibtracs_tracks(
         DataFrame with columns: sid, season, name, iso_time, lat, lon, wind_kt,
         wind_ms, pressure_hpa, rmw_km, dist2land_km, nature, subbasin.
     """
-    path = Path(csv_path)
+    path = resolve_data_path(csv_path)
     if not path.exists():
         raise FileNotFoundError(f"IBTrACS CSV file not found: {path}")
 

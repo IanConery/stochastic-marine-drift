@@ -33,7 +33,12 @@ from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.seasonal import seasonal_decompose
 from statsmodels.tsa.stattools import acf, adfuller, pacf
 
-from src.modules.current import compute_ekman_surface_velocity, coriolis_parameter
+from src.modules.current import (
+    OceanCurrentGrid,
+    compute_ekman_surface_velocity,
+    coriolis_parameter,
+)
+from src.modules.data_loaders import DEFAULT_CURRENTS_PATH, load_ocean_currents, resolve_data_path
 from src.modules.stokes import compute_stokes_drift_vector
 
 EARTH_RADIUS_KM = 6371.0
@@ -409,15 +414,17 @@ def _simulate_single_drifter_top3(
     month: int,
     active_cyclone_wind_ms: float,
     duration_hours: float,
+    current_grid: Optional[OceanCurrentGrid] = None,
 ) -> Dict[str, float]:
     """Run 3 distinct causal physical drift hypotheses over `duration_hours` (24h) using repo physics.
 
     Uses `coriolis_parameter` & `compute_ekman_surface_velocity` (current.py) plus
     `compute_stokes_drift_vector` (stokes.py) across 3 physical forcing hypotheses:
-      1. s1 (Damped Persistence + Ekman/Stokes Surface Slip): Initial velocity with 36h decorrelation
+      1. s1 (Damped Persistence + Ekman/Stokes Surface Slip): Initial velocity with 48h decorrelation
          + trade-wind Ekman + wave Stokes drift (scaled by undrogued vs 15m drogued state).
-      2. s2 (Analytical Basin Current + Ekman + Stokes): Mechanistic basin circulation
-         (Caribbean Current / Gulf Stream / Loop Current) + Ekman & Stokes surface transport.
+      2. s2 (Climatological Basin Current + Ekman + Stokes): NOAA AOML 0.25-deg monthly surface
+         velocity climatology (falling back to analytical Caribbean gyre when grid is absent)
+         + Ekman & Stokes surface transport.
       3. s3 (Coriolis Inertial-Shear + Basin Relaxation): Ageostrophic velocity anomaly rotated
          clockwise under Northern Hemisphere Coriolis frequency f = 2*Omega*sin(lat) + damped
          antecedent 6h acceleration + storm perturbation if an IBTrACS cyclone is within 600 km.
@@ -459,11 +466,19 @@ def _simulate_single_drifter_top3(
     s1_dx = u0 * decay_integral + u_wind_slip * dt_s
     s1_dy = v0 * decay_integral + v_wind_slip * dt_s
 
-    # Scenario 2: Mechanistic basin current + Ekman + Stokes (substepped)
+    # Scenario 2: Climatological basin current (NOAA AOML grid or analytical fallback) + Ekman + Stokes
     cur_lat, cur_lon = lat, lon
     s2_dx, s2_dy = 0.0, 0.0
     for _ in range(n_steps):
-        u_c, v_c = _basin_climatological_current(cur_lat, cur_lon)
+        if current_grid is not None:
+            u_c, v_c = current_grid.sample_velocity_bilinear(
+                cur_lat,
+                cur_lon,
+                month=month,
+                fallback=_basin_climatological_current(cur_lat, cur_lon),
+            )
+        else:
+            u_c, v_c = _basin_climatological_current(cur_lat, cur_lon)
         step_dx = (u_c + u_wind_slip) * sub_dt
         step_dy = (v_c + v_wind_slip) * sub_dt
         s2_dx += step_dx
@@ -510,8 +525,18 @@ def _simulate_single_drifter_top3(
     }
 
 
-def run_physics_baseline_scenarios(drift_df: pd.DataFrame) -> pd.DataFrame:
+def run_physics_baseline_scenarios(
+    drift_df: pd.DataFrame,
+    current_grid: Optional[OceanCurrentGrid] = None,
+    use_real_currents: bool = True,
+) -> pd.DataFrame:
     """Run Top-3 causal physics baseline simulations across NOAA GDP 24h drift pairs."""
+    resolved_grid = current_grid
+    if resolved_grid is None and use_real_currents:
+        curr_path = resolve_data_path(DEFAULT_CURRENTS_PATH)
+        if curr_path.exists():
+            resolved_grid = load_ocean_currents(curr_path)
+
     rows: List[Dict[str, float]] = []
     for rec in drift_df.itertuples(index=False):
         rows.append(
@@ -526,6 +551,7 @@ def run_physics_baseline_scenarios(drift_df: pd.DataFrame) -> pd.DataFrame:
                 month=int(rec.month),
                 active_cyclone_wind_ms=float(rec.active_cyclone_wind_ms),
                 duration_hours=float(rec.duration_hours),
+                current_grid=resolved_grid,
             )
         )
     phys_df = pd.DataFrame(rows, index=drift_df.index)
@@ -712,7 +738,7 @@ def run_drift_residual_ablation(
 
     ablation_df = pd.DataFrame([
         _drift_metrics_row("Naive Baseline (Zero-Drift LKP)", y_test, pred_naive),
-        _drift_metrics_row("Physics-Only (Analytical Gyre)", y_test, pred_phys_s2),
+        _drift_metrics_row("Physics-Only (Climatological Currents)", y_test, pred_phys_s2),
         _drift_metrics_row("Physics-Only (Coriolis Inertial)", y_test, pred_phys_s3),
         _drift_metrics_row("Physics-Only (Top-3 Equal Mean)", y_test, pred_phys_ens),
         _drift_metrics_row("Physics-Only (S1 Damped Persistence+Leeway)", y_test, pred_phys_s1),

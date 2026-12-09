@@ -34,6 +34,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "FounderingObservation": ("src.models.foundering", "FounderingObservation"),
     "SyntheticCohortGenerator": ("src.models.foundering", "SyntheticCohortGenerator"),
     "train_and_save_default_model": ("src.models.foundering", "train_and_save_default_model"),
+    # Drift Residual Corrector
+    "DriftResidualCorrector": ("src.models.drift_residual", "DriftResidualCorrector"),
+    "train_and_save_drift_residual_corrector": ("src.models.drift_residual", "train_and_save_drift_residual_corrector"),
     # Convoy GNN
     "ConvoyBreakdownGNN": ("src.models.convoy_gnn", "ConvoyBreakdownGNN"),
     "ConvoyCohesionEvaluator": ("src.models.convoy_gnn", "ConvoyCohesionEvaluator"),

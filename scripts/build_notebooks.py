@@ -55,7 +55,12 @@ ms_df = pd.read_csv(REPO_ROOT / "data/processed/multi_source_shipwrecks.csv")
 wiki_df = pd.read_csv(REPO_ROOT / "data/processed/clean_shipwrecks.csv")
 
 print(f"Multi-source spatial catalog : {len(ms_df):,} wrecks x {len(ms_df.columns)} columns")
-print(f"Historical Wikipedia cohort  : {len(wiki_df):,} vessels x {len(wiki_df.columns)} columns ({int(wiki_df['has_wreck_coords'].sum())} geocoded)")
+precise_n = int(wiki_df["has_precise_wreck_coords"].sum()) if "has_precise_wreck_coords" in wiki_df.columns else int(wiki_df["has_wreck_coords"].sum())
+gaz_n = int((wiki_df["coord_source"] == "gazetteer").sum()) if "coord_source" in wiki_df.columns else 0
+print(
+    f"Historical Wikipedia cohort  : {len(wiki_df):,} vessels x {len(wiki_df.columns)} columns "
+    f"({int(wiki_df['has_wreck_coords'].sum())} NOAA-enriched: {precise_n} precise Tier-1 + {gaz_n} maritime gazetteer)"
+)
 print(f"Multi-source corroborated    : {int(ms_df['is_multi_source_corroborated'].sum()):,} wrecks (>=2 registries)")
 print(f"Directly sounded depths      : {int(ms_df['reported_depth_m'].notna().sum()):,} wrecks")
 print(f"Missing core spatial/env vals: {int(ms_df[['wreck_lat','wreck_lon','effective_depth_m','ibtracs_storms_150km']].isna().sum().sum())}")
@@ -587,7 +592,7 @@ plt.show()
 """),
         _md("""
 ## Summary of Findings
-- **24-Hour Ocean Drift:** Causal physics cuts zero-drift LKP error from `21.39 km` to `10.79 km`, and polynomial Ridge residual learning reduces holdout error by another `10.5%` to `9.66 km` mean (`7.82 km` median) on unseen buoys.
+- **24-Hour Ocean Drift:** Causal physics (with NOAA AOML 0.25° monthly surface currents) cuts zero-drift LKP error from `21.39 km` to `10.79 km`, and polynomial Ridge residual learning reduces holdout error further to `9.70 km` mean (`7.76 km` median, `P95 = 22.98 km`) on unseen buoys.
 - **Sounded Wreck Bathymetry:** Combining ETOPO1 depth with in-fold PCA/k-means regime features and polynomial Ridge residual regression lifts holdout $R^2_{\\log}$ from `0.096` (ETOPO1) and `0.401` (ML-only) to `0.636`, lowering median error to `2.69 m` and MAE to `21.88 m`.
 """),
     ]
@@ -599,7 +604,7 @@ def build_nb05(nb_dir: Path) -> None:
         _md("""
 # 05 — Historical Shipwreck Localization & Missing-Wreck Bi-Directional Search
 
-Coupled **Forward Monte Carlo Drift ∩ Reverse-Time Backtracking** over NOAA ETOPO1 bathymetry and NOAA IBTrACS (1851–2026) tropical cyclones evaluated across two suites:
+Coupled **Forward Monte Carlo Drift ∩ Reverse-Time Backtracking** over NOAA ETOPO1 bathymetry, NOAA AOML 0.25° monthly surface currents, NOAA IBTrACS (1851–2026) tropical cyclones, the trained 784-vessel Cox Proportional Hazards survival model (`foundering_model.pkl`), and the NOAA GDP climatological drift residual corrector (`drift_residual_model.pkl`) evaluated across two suites:
 
 1. **10 Documented Caribbean & Western Atlantic Shipwrecks (1622–2015):** Spanning shallow coral reefs (4–17 m) to abyssal plains (4,600 m), verifying bathymetric reef grounding (`GROUNDED_ON_REEF`), 3D water-column descent (`FOUNDERED` → `simulate_3d_descent`), continuous `PhysicsInformedNeuralODE` reverse-path continuity checks, and blind Forward-from-LKP ∩ Backward-from-Downstream-Evidence 2D KDE closure.
 2. **3 Undiscovered Historical Shipwreck Projections:** Applying the same bi-directional search engine to *SS Marine Sulphur Queen* (1963), an unfound *1715 Spanish Plate Fleet Consort*, and *USS Cyclops* (1918) to produce calibrated 50%/80%/95% search polygons over ETOPO1 seafloor topography.
@@ -617,7 +622,7 @@ REPO_ROOT = Path.cwd().resolve().parent if Path.cwd().name == "notebooks" else P
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.models.bidirectional_search import get_cached_etopo_grid
+from src.models.bidirectional_search import get_cached_current_grid, get_cached_etopo_grid
 from src.models.validation import (
     EXPANDED_HISTORICAL_BENCHMARKS,
     MISSING_HISTORICAL_WRECKS,
@@ -628,14 +633,22 @@ sns.set_theme(style="whitegrid", context="notebook")
 plt.rcParams["figure.dpi"] = 110
 
 etopo_grid = get_cached_etopo_grid(REPO_ROOT / "data/raw/environmental/caribbean_etopo1.nc")
+current_grid = get_cached_current_grid(REPO_ROOT / "data/raw/environmental/caribbean_currents_monthly.nc")
 runner = HistoricalBenchmarkRunner(
     num_particles=80,
     dt_seconds=300.0,
     use_real_etopo=True,
     use_real_ibtracs=True,
+    use_real_currents=True,
+    use_survival_model=True,
+    use_drift_residual=True,
     run_pinn_check=True,
 )
-print(f"Loaded NOAA ETOPO1 grid: {etopo_grid.depth_matrix_m.shape} | Historical cohort: {len(EXPANDED_HISTORICAL_BENCHMARKS)} wrecks | Missing targets: {len(MISSING_HISTORICAL_WRECKS)}")
+print(
+    f"Loaded NOAA ETOPO1 grid: {etopo_grid.depth_matrix_m.shape} | "
+    f"NOAA AOML currents: {current_grid.u_m_s.shape} | "
+    f"Historical cohort: {len(EXPANDED_HISTORICAL_BENCHMARKS)} wrecks | Missing targets: {len(MISSING_HISTORICAL_WRECKS)}"
+)
 """),
         _md("""
 ## 1. Historical Validation Cohort (10 Documented Losses, 1622–2015)
@@ -647,7 +660,8 @@ exp_report = runner.generate_suite_report(exp_results)
 
 summary_df = pd.DataFrame([r.bidirectional.summary_row() for r in exp_results.values()])
 display_cols = [
-    "case_name", "year", "storm_source", "grounded_pct", "foundered_pct", "pred_depth_m",
+    "case_name", "year", "storm_source", "currents", "survival_model", "drift_residual",
+    "grounded_pct", "foundered_pct", "pred_depth_m",
     "fwd_area_95_km2", "final_area_95_km2", "fwd_sar_pct", "final_sar_pct",
     "fwd_err_km", "final_err_km", "final_in_95", "pinn_loss_ns",
 ]
@@ -666,6 +680,32 @@ out_rep = REPO_ROOT / "data/processed/historical_benchmark_report.json"
 out_gj.write_text(json.dumps(runner.to_geojson(exp_results), indent=2), encoding="utf-8")
 out_rep.write_text(json.dumps(exp_report, indent=2), encoding="utf-8")
 print(f"Exported validation suite -> {out_gj.name} & {out_rep.name}")
+
+# 4-way coupling ablation: isolate survival model and drift residual contributions
+abl_rows = []
+for cfg_label, use_s, use_r in (
+    ("Physics Only (ETOPO1 + AOML Currents + IBTrACS)", False, False),
+    ("Physics + CoxPH Survival (784-Vessel Cohort)", True, False),
+    ("Physics + GDP Drift Residual (Poly-Ridge)", False, True),
+    ("Full Coupled (CoxPH Survival + Drift Residual)", True, True),
+):
+    r_abl = HistoricalBenchmarkRunner(
+        num_particles=80, dt_seconds=300.0,
+        use_real_etopo=True, use_real_ibtracs=True, use_real_currents=True,
+        use_survival_model=use_s, use_drift_residual=use_r, run_pinn_check=False,
+    )
+    rep_abl = r_abl.generate_suite_report(r_abl.run_expanded(rng_seed=42, run_forensic_roundtrip=False))
+    abl_rows.append({
+        "configuration": cfg_label,
+        "p95_pct": rep_abl["containment_rate_95_pct"],
+        "p80_pct": rep_abl["containment_rate_80_pct"],
+        "p50_pct": rep_abl["containment_rate_50_pct"],
+        "mean_sar_pct": rep_abl["mean_search_area_reduction_pct"],
+        "mean_err_km": rep_abl["mean_centroid_error_km"],
+        "mean_term_pct": rep_abl["mean_seafloor_termination_pct"],
+    })
+print("\\n=== 4-Way ML Coupling Ablation (10 Historical Wrecks) ===")
+display(pd.DataFrame(abl_rows))
 """),
         _md("""
 ## 2. Forward-Only vs. Bi-Directional (`Forward ∩ Backward`) Search Area Reduction
@@ -704,7 +744,7 @@ plt.show()
 Visualizing the Forward Particle Cloud, Backward Evidence Cloud, Joint 2D KDE 50%/80%/95% Contours, and Confirmed Archaeological Site across four representative depth regimes (*Atocha*, *SS Central America*, *SS Valbanera*, and *SS El Faro*).
 """),
         _code("""
-def plot_search_case(ax, case_res, grid, show_gt=True):
+def plot_search_case(ax, case_res, grid, curr_grid=None, show_gt=True):
     bi = case_res.bidirectional
     t = case_res.target
     kde = bi.kde_closure
@@ -735,6 +775,18 @@ def plot_search_case(ax, case_res, grid, show_gt=True):
         LON_B, LAT_B = np.meshgrid(grid.lons[j0:j1], grid.lats[i0:i1])
         ax.contourf(LON_B, LAT_B, np.log1p(np.maximum(0.0, sub_z)), levels=14, cmap="Blues", alpha=0.55)
         ax.contour(LON_B, LAT_B, sub_z, levels=[0.0], colors="saddlebrown", linewidths=1.2)
+
+    if curr_grid is not None:
+        m_val = int(t.loss_date_iso.split("-")[1]) if t.loss_date_iso else None
+        q_lats = np.linspace(la_min + 0.05 * (la_max - la_min), la_max - 0.05 * (la_max - la_min), 6)
+        q_lons = np.linspace(lo_min + 0.05 * (lo_max - lo_min), lo_max - 0.05 * (lo_max - lo_min), 6)
+        QLON, QLAT = np.meshgrid(q_lons, q_lats)
+        QU = np.zeros_like(QLON)
+        QV = np.zeros_like(QLAT)
+        for ri in range(QLAT.shape[0]):
+            for ci in range(QLAT.shape[1]):
+                QU[ri, ci], QV[ri, ci] = curr_grid.sample_velocity_bilinear(float(QLAT[ri, ci]), float(QLON[ri, ci]), month=m_val)
+        ax.quiver(QLON, QLAT, QU, QV, color="#1d3557", alpha=0.35, scale=8.0, width=0.004)
 
     fwd_p = bi.forward_result.particles
     f_la = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in fwd_p]
@@ -775,7 +827,7 @@ def plot_search_case(ax, case_res, grid, show_gt=True):
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 11.5))
 for ax, key in zip(axes.ravel(), ("atocha", "ss_central_america", "ss_valbanera", "el_faro"), strict=True):
-    plot_search_case(ax, exp_results[key], etopo_grid, show_gt=True)
+    plot_search_case(ax, exp_results[key], etopo_grid, curr_grid=current_grid, show_gt=True)
 plt.tight_layout()
 plt.show()
 """),
@@ -798,7 +850,7 @@ display(missing_df[[
 
 fig, axes = plt.subplots(1, 3, figsize=(17, 5.5))
 for ax, key in zip(axes, ("marine_sulphur_queen_1963", "plate_fleet_1715_consort", "uss_cyclops_1918"), strict=True):
-    plot_search_case(ax, missing_results[key], etopo_grid, show_gt=False)
+    plot_search_case(ax, missing_results[key], etopo_grid, curr_grid=current_grid, show_gt=False)
 plt.tight_layout()
 plt.show()
 
@@ -857,7 +909,7 @@ Out-of-fold `GroupKFold(drifter_id)` scenario probabilities $(w_1, w_2, w_3)$ co
 baseline_df = run_physics_baseline_scenarios(gdp_df)
 scen_res = run_scenario_weighting_and_ensembles(baseline_df, n_splits=5)
 
-print("Train Top-3 Scenario Win Counts (0=S1 Persistence, 1=S2 Gyre, 2=S3 Coriolis):", scen_res["scenario_win_distribution"])
+print("Train Top-3 Scenario Win Counts (0=S1 Persistence, 1=S2 Climatology, 2=S3 Coriolis):", scen_res["scenario_win_distribution"])
 print("Best Scenario Ranker:", scen_res["best_ranker_name"], "| Mean Test Weights (w1, w2, w3):", scen_res["test_weights_mean"])
 display(scen_res["ranker_comparison_df"])
 
@@ -874,7 +926,7 @@ axes[0].set_title("Hybrid Drift Error Progression (Naive → Physics → Weighte
 for i, v in enumerate(prog["mean_error_km"]):
     axes[0].text(v + 0.25, i, f"{v:.2f} km", va="center", fontsize=8.5)
 
-w_df = pd.DataFrame(scen_res["test_weights"], columns=["w1 (S1 Persistence)", "w2 (S2 Gyre)", "w3 (S3 Coriolis)"])
+w_df = pd.DataFrame(scen_res["test_weights"], columns=["w1 (S1 Persistence)", "w2 (S2 Climatology)", "w3 (S3 Coriolis)"])
 sns.boxplot(data=w_df, palette="Set2", ax=axes[1])
 axes[1].set_title(f"Calibrated Scenario Weights ({scen_res['best_ranker_name']})")
 axes[1].set_ylabel("Assigned Scenario Weight w_k (Σw = 1)")
@@ -883,7 +935,7 @@ plt.show()
 """),
         _md("""
 ## 2. Historical Shipwreck Casualty-Fate & Reef-Grounding Classification (`N = 784`)
-> **Leakage Control:** `cause_of_loss` is excluded because post-loss cause descriptions (`grounding`, `combat`) directly encode `casualty_fate`. All classifiers rely strictly on pre-loss vessel architecture, era, nationality, and NOAA ETOPO1/IBTrACS environment.
+> **Leakage Control:** `cause_of_loss` is excluded because post-loss cause descriptions (`grounding`, `combat`) directly encode `casualty_fate`. All classifiers rely strictly on pre-loss vessel architecture, era, nationality, and NOAA ETOPO1/IBTrACS environment (populated for 644/784 vessels via 229 precise sites and 415 maritime gazetteer matches).
 """),
         _code("""
 fate_res = run_historical_fate_classification(wiki_df)

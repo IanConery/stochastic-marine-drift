@@ -47,6 +47,7 @@ from src.modules.data_loaders import (
     load_etopo_bathymetry,
     load_ibtracs_tracks,
 )
+from src.modules.gazetteer import apply_gazetteer_backfill
 from src.modules.multi_source import (
     NON_VESSEL_TITLES,
     backfill_wikipedia_coordinates,
@@ -192,7 +193,10 @@ def run_multi_source_pipeline(
         awois_records=awois_recs,
         marine_checker=_marine_check_single,
     )
-    print(f"  Wikipedia coord backfill: {bf_counts}")
+    print(f"  Wikipedia precise coord backfill: {bf_counts}")
+
+    gaz_counts = apply_gazetteer_backfill(wiki_polished)
+    print(f"  Archival gazetteer backfill     : {gaz_counts}")
 
     # Enrich geocoded Wikipedia records via batch ETOPO1 + IBTrACS
     geo_wiki_idx = [i for i, r in enumerate(wiki_polished) if r.get("wreck_lat") is not None and r.get("wreck_lon") is not None]
@@ -253,7 +257,8 @@ def run_multi_source_pipeline(
     # 4. Build canonical geocoded candidates across ALL 5 sources & filter inland non-marine points
     wiki_spatial_candidates: List[Dict[str, Any]] = []
     for rec in wiki_polished:
-        if not rec["has_wreck_coords"]:
+        # Exclude coarse archival gazetteer coordinates from the charted multi-source catalog
+        if not rec.get("has_precise_wreck_coords"):
             continue
         lat_f, lon_f = float(rec["wreck_lat"]), float(rec["wreck_lon"])
         if not in_caribbean_box(lat_f, lon_f):
@@ -425,14 +430,22 @@ def run_multi_source_pipeline(
 
     # 7d. Write concise markdown summaries
     if wiki_polished:
+        precise_n = int(wiki_df["has_precise_wreck_coords"].sum())
+        gaz_n = int((wiki_df["coord_source"] == "gazetteer").sum())
         wiki_summary_lines = [
             "# Enriched Wikipedia Maritime Casualty Dataset Summary",
             "",
             f"- **Final Polished Shipwreck Records:** {len(wiki_polished)} (dropped {dropped_wiki_outliers} non-vessel outliers)",
             f"- **Identical `lkp == wreck` Copies Cleared:** {cleared_identical_lkp}",
-            f"- **Geocoded Spatial Wrecks (with ETOPO1 + IBTrACS):** {wiki_geo_n} "
+            f"- **Precise Charted/Archaeological Coordinates (Tier 1):** {precise_n} "
             f"(Wikipedia: {bf_counts['already_geocoded']}, Wikidata P625 backfill: +{bf_counts['wikidata']}, "
             f"OSM backfill: +{bf_counts['osm']}, NOAA AWOIS backfill: +{bf_counts['noaa_awois']})",
+            f"- **Archival Maritime Gazetteer Coordinates (Tiers 2–3):** {gaz_n} "
+            f"(Tier 2 local reefs/harbors <=15 km: {gaz_counts['tier2_local']}, "
+            f"Tier 3 islands/sub-basins >15 km: {gaz_counts['tier3_regional']}; "
+            f"lkp_description: {gaz_counts['gazetteer_lkp']}, evidence_quote: {gaz_counts['gazetteer_evidence']})",
+            f"- **Total Geocoded Records with NOAA ETOPO1 + IBTrACS Coverage:** {wiki_geo_n} / {len(wiki_polished)} "
+            f"({100.0 * wiki_geo_n / len(wiki_polished):.1f}%)",
             f"- **Records with Real Water Depth (`effective_depth_m`):** {int(wiki_df['effective_depth_m'].notna().sum())} "
             f"({int((wiki_df['depth_source'] == 'archival').sum())} archival + {int((wiki_df['depth_source'] == 'etopo1').sum())} ETOPO1)",
             f"- **Geocoded Wrecks Matched to Same-Year IBTrACS Storm (<= 250 km, 1851+):** {int(wiki_df['loss_year_nearest_storm'].notna().sum())}",
@@ -483,8 +496,11 @@ def run_multi_source_pipeline(
     return {
         "elapsed_s": round(elapsed, 2),
         "wiki_total": len(wiki_polished),
+        "wiki_precise_geocoded": gaz_counts["precise_existing"],
+        "wiki_gazetteer_geocoded": gaz_counts["gazetteer_total"],
         "wiki_geocoded": wiki_geo_n,
         "wiki_backfill": bf_counts,
+        "wiki_gazetteer": gaz_counts,
         "multi_source_total": len(ms_df),
         "multi_source_corroborated": multi_src_n,
         "multi_source_named": named_n,

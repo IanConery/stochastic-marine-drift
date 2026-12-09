@@ -247,6 +247,19 @@ class DynamicFounderingModel:
             "freeboard_m",
             "cumulative_stress",
         ]
+        self._coef_vec: Optional[np.ndarray] = None
+        self._mean_vec: Optional[np.ndarray] = None
+
+    def _ensure_fast_params(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Cache CoxPH beta coefficients and covariate means as flat numpy arrays for inner-loop speed."""
+        coef = getattr(self, "_coef_vec", None)
+        means = getattr(self, "_mean_vec", None)
+        if coef is None or means is None:
+            coef = self.cph.params_[self.covariate_cols].to_numpy(dtype=np.float64)
+            means = self.cph._norm_mean[self.covariate_cols].to_numpy(dtype=np.float64)
+            self._coef_vec = coef
+            self._mean_vec = means
+        return coef, means
 
     def fit(self, df: pd.DataFrame) -> "DynamicFounderingModel":
         """Fit Cox Proportional Hazards model and macro-archetype shrinkage weights.
@@ -266,18 +279,29 @@ class DynamicFounderingModel:
             show_progress=False,
         )
 
-        # Estimate empirical average baseline hazard rate (events per vessel-hour)
+        # Estimate robust mid-horizon baseline hazard rate (events per vessel-hour),
+        # avoiding late-horizon small-risk-set tail spikes in the Nelson-Aalen curve.
         total_dur = max(1.0, float(train_df["duration_hours"].sum()))
         total_events = max(1.0, float(train_df["event_observed"].sum()))
         bh = self.cph.baseline_cumulative_hazard_
         if bh is not None and len(bh) >= 2 and float(bh.index[-1]) > 0.0:
-            self.baseline_hazard_rate_per_hr = max(
-                1e-4, float(bh.iloc[-1, 0]) / float(bh.index[-1])
-            )
+            t_vals = bh.index.to_numpy(dtype=np.float64)
+            h_vals = bh.iloc[:, 0].to_numpy(dtype=np.float64)
+            t_ref = min(24.0, 0.5 * float(t_vals[-1]))
+            t_ref = max(float(t_vals[0]), t_ref)
+            if t_ref > 0.0:
+                self.baseline_hazard_rate_per_hr = max(
+                    1e-4, float(np.interp(t_ref, t_vals, h_vals)) / t_ref
+                )
+            else:
+                self.baseline_hazard_rate_per_hr = max(1e-4, float(h_vals[-1]) / float(t_vals[-1]))
         else:
             self.baseline_hazard_rate_per_hr = max(1e-4, total_events / total_dur)
 
         self.is_fitted = True
+        self._coef_vec = None
+        self._mean_vec = None
+        self._ensure_fast_params()
         return self
 
     def predict_instantaneous_hazard(
@@ -312,21 +336,25 @@ class DynamicFounderingModel:
         tp_safe = max(2.0, tp_s)
         wave_steepness = (2.0 * math.pi * max(0.0, hs_m)) / (9.80665 * (tp_safe**2))
 
-        # Use lifelines' centered partial hazard exp(beta^T (X - X_mean))
-        sample_df = pd.DataFrame([{
-            "hs_mean_m": hs_m,
-            "wave_steepness": wave_steepness,
-            "wind_speed_mean_ms": wind_speed_ms,
-            "freeboard_m": freeboard_m,
-            "cumulative_stress": cumulative_stress,
-        }])
-        partial_hazard = float(self.cph.predict_partial_hazard(sample_df).iloc[0])
-        partial_hazard = float(np.clip(partial_hazard, math.exp(-5.0), math.exp(5.0)))
+        # Exact equivalence to lifelines' predict_partial_hazard: exp(beta^T (X - X_mean))
+        # Clamp cumulative_stress to training domain [0, 100] to avoid out-of-distribution extrapolation
+        stress_clamped = min(100.0, max(0.0, float(cumulative_stress)))
+        coef, means = self._ensure_fast_params()
+        log_hr = (
+            coef[0] * (hs_m - means[0])
+            + coef[1] * (wave_steepness - means[1])
+            + coef[2] * (wind_speed_ms - means[2])
+            + coef[3] * (freeboard_m - means[3])
+            + coef[4] * (stress_clamped - means[4])
+        )
+        partial_hazard = math.exp(min(4.0, max(-4.0, float(log_hr))))
 
-        # Apply Hierarchical Bayesian partial pooling multiplier for this vessel subtype
-        arch_multiplier = self.partial_pooler.get_hazard_multiplier(
+        # Apply damped Hierarchical Bayesian partial pooling multiplier (exponent 0.35 prevents
+        # double-counting vessel freeboard already represented inside the CoxPH linear predictor)
+        raw_multiplier = self.partial_pooler.get_hazard_multiplier(
             vessel_subtype, macro_archetype=macro_archetype
         )
+        arch_multiplier = raw_multiplier ** 0.35
 
         # Total continuous hazard rate per hour
         hazard_rate_per_hour = self.baseline_hazard_rate_per_hr * partial_hazard * arch_multiplier

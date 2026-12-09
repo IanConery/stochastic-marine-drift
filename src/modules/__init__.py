@@ -1,6 +1,7 @@
 """Decoupled environmental physics modules for Stochastic Marine Drift."""
 
 from src.modules.current import (
+    OceanCurrentGrid,
     compute_ekman_surface_velocity,
     compute_total_surface_drift_current,
     coriolis_parameter,
@@ -15,6 +16,13 @@ from src.modules.deep_water import (
 from src.modules.extreme_event import (
     TropicalCyclone,
     haversine_distance_and_bearing,
+)
+from src.modules.gazetteer import (
+    GazetteerEntry,
+    GazetteerMatch,
+    apply_gazetteer_backfill,
+    gazetteer_summary,
+    geocode_archival_location,
 )
 from src.modules.stokes import (
     compute_stokes_drift_vector,
@@ -41,6 +49,7 @@ __all__ = [
     "compute_land_sea_breeze_perturbation",
     "perturb_wind_vector",
     # Current
+    "OceanCurrentGrid",
     "coriolis_parameter",
     "drag_coefficient_wu",
     "compute_ekman_surface_velocity",
@@ -53,4 +62,10 @@ __all__ = [
     "compute_terminal_descent_velocity",
     "simulate_3d_descent",
     "simulate_3d_ascent_backtrack",
+    # Gazetteer
+    "GazetteerEntry",
+    "GazetteerMatch",
+    "apply_gazetteer_backfill",
+    "geocode_archival_location",
+    "gazetteer_summary",
 ]

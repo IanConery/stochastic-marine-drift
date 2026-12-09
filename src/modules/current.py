@@ -1,7 +1,10 @@
 """Ocean current velocity interpolation, Ekman surface layer shear, and multi-depth profiles."""
 
+from dataclasses import dataclass, field
 import math
-from typing import Tuple
+from typing import Dict, Optional, Tuple
+import numpy as np
+from scipy.spatial import cKDTree
 
 # Earth's angular velocity (rad/s)
 OMEGA_EARTH = 7.2921159e-5
@@ -76,8 +79,9 @@ def compute_ekman_surface_velocity(
     # Surface Ekman speed V_0 = tau / (rho_w * sqrt(|f| * A_z))
     denom = RHO_SEAWATER * math.sqrt(abs(f) * vertical_eddy_viscosity)
     v0 = tau / denom
-    # Physical cap: Ekman drift rarely exceeds 3.5% of wind speed
-    v0 = min(v0, 0.035 * wind_speed)
+    # Physical cap: Ekman drift rarely exceeds 3.5% of wind speed and saturates near ~0.85 m/s
+    # under hurricane forcing due to mixed-layer deepening and wave breaking (Price 1981; Sanford et al. 2011)
+    v0 = min(v0, 0.035 * wind_speed, 0.85)
 
     # Wind angle: angle clockwise from North towards which wind blows
     wind_dir_rad = math.atan2(u10, v10)
@@ -160,3 +164,216 @@ def compute_total_surface_drift_current(
         v_tot += v_ek
 
     return u_tot, v_tot
+
+
+@dataclass
+class OceanCurrentGrid:
+    """2D/monthly gridded ocean surface current field with bilinear interpolation and coastal NaN handling.
+
+    Supports either monthly climatology arrays of shape ``(12, n_lat, n_lon)`` (e.g., NOAA AOML
+    Global Drifter Program 0.25-degree monthly surface velocity climatology) or static 2D arrays
+    of shape ``(n_lat, n_lon)``. Velocities are eastward (``u``) and northward (``v``) in m/s.
+    """
+
+    lats: np.ndarray
+    lons: np.ndarray
+    u_m_s: np.ndarray
+    v_m_s: np.ndarray
+    eu_m_s: Optional[np.ndarray] = None
+    ev_m_s: Optional[np.ndarray] = None
+    max_coastal_search_deg: float = 0.75
+    _u_annual: np.ndarray = field(init=False, repr=False)
+    _v_annual: np.ndarray = field(init=False, repr=False)
+    _eu_annual: Optional[np.ndarray] = field(init=False, repr=False)
+    _ev_annual: Optional[np.ndarray] = field(init=False, repr=False)
+    _valid_trees: Dict[int, Tuple[Optional[cKDTree], np.ndarray, np.ndarray]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        self.lats = np.asarray(self.lats, dtype=np.float64)
+        self.lons = np.asarray(self.lons, dtype=np.float64)
+        self.u_m_s = np.asarray(self.u_m_s, dtype=np.float64)
+        self.v_m_s = np.asarray(self.v_m_s, dtype=np.float64)
+        if self.eu_m_s is not None:
+            self.eu_m_s = np.asarray(self.eu_m_s, dtype=np.float64)
+        if self.ev_m_s is not None:
+            self.ev_m_s = np.asarray(self.ev_m_s, dtype=np.float64)
+
+        if self.u_m_s.shape != self.v_m_s.shape:
+            raise ValueError(f"u_m_s shape {self.u_m_s.shape} != v_m_s shape {self.v_m_s.shape}")
+        if self.u_m_s.ndim == 2:
+            expected = (len(self.lats), len(self.lons))
+            if self.u_m_s.shape != expected:
+                raise ValueError(f"2D current grid shape {self.u_m_s.shape} != {expected}")
+            self._u_annual = self.u_m_s
+            self._v_annual = self.v_m_s
+            self._eu_annual = self.eu_m_s
+            self._ev_annual = self.ev_m_s
+        elif self.u_m_s.ndim == 3:
+            expected = (len(self.lats), len(self.lons))
+            if self.u_m_s.shape[1:] != expected:
+                raise ValueError(f"3D current grid spatial shape {self.u_m_s.shape[1:]} != {expected}")
+            # Safe nanmean avoiding RuntimeWarning on permanently masked land cells
+            valid_u = np.isfinite(self.u_m_s)
+            count_u = valid_u.sum(axis=0)
+            self._u_annual = np.where(count_u > 0, np.nansum(self.u_m_s, axis=0) / np.maximum(1, count_u), np.nan)
+            valid_v = np.isfinite(self.v_m_s)
+            count_v = valid_v.sum(axis=0)
+            self._v_annual = np.where(count_v > 0, np.nansum(self.v_m_s, axis=0) / np.maximum(1, count_v), np.nan)
+            if self.eu_m_s is not None:
+                c_eu = np.isfinite(self.eu_m_s).sum(axis=0)
+                self._eu_annual = np.where(c_eu > 0, np.nansum(self.eu_m_s, axis=0) / np.maximum(1, c_eu), np.nan)
+            else:
+                self._eu_annual = None
+            if self.ev_m_s is not None:
+                c_ev = np.isfinite(self.ev_m_s).sum(axis=0)
+                self._ev_annual = np.where(c_ev > 0, np.nansum(self.ev_m_s, axis=0) / np.maximum(1, c_ev), np.nan)
+            else:
+                self._ev_annual = None
+        else:
+            raise ValueError(f"OceanCurrentGrid expects 2D or 3D velocity arrays, got ndim={self.u_m_s.ndim}")
+
+    @property
+    def is_monthly(self) -> bool:
+        return self.u_m_s.ndim == 3
+
+    def _get_slice(
+        self, month: Optional[int]
+    ) -> Tuple[int, np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+        if not self.is_monthly or month is None:
+            return (-1, self._u_annual, self._v_annual, self._eu_annual, self._ev_annual)
+        m_idx = (int(month) - 1) % self.u_m_s.shape[0]
+        eu_s = self.eu_m_s[m_idx] if self.eu_m_s is not None else None
+        ev_s = self.ev_m_s[m_idx] if self.ev_m_s is not None else None
+        return (m_idx, self.u_m_s[m_idx], self.v_m_s[m_idx], eu_s, ev_s)
+
+    def _get_valid_tree(self, slice_key: int, u_2d: np.ndarray, v_2d: np.ndarray) -> Tuple[Optional[cKDTree], np.ndarray, np.ndarray]:
+        cached = self._valid_trees.get(slice_key)
+        if cached is not None:
+            return cached
+        mask = np.isfinite(u_2d) & np.isfinite(v_2d)
+        ii, jj = np.nonzero(mask)
+        if len(ii) == 0:
+            res = (None, ii, jj)
+        else:
+            coords = np.column_stack([self.lats[ii], self.lons[jj]])
+            res = (cKDTree(coords), ii, jj)
+        self._valid_trees[slice_key] = res
+        return res
+
+    def sample_velocity_and_error(
+        self,
+        lat: float,
+        lon: float,
+        month: Optional[int] = None,
+        fallback: Tuple[float, float] = (0.0, 0.0),
+    ) -> Tuple[float, float, float, float]:
+        """Sample bilinearly interpolated (u, v, eU, eV) in m/s at (lat, lon) for the given month (1..12).
+
+        Near coastlines where some corners of a 0.25-degree cell are masked (NaN), bilinear weights
+        are renormalized over the finite ocean corners. If all four corners are masked, the nearest
+        valid ocean cell within ``max_coastal_search_deg`` is used with smooth exponential decay.
+        """
+        pad = self.max_coastal_search_deg
+        if (
+            lat < float(self.lats[0]) - pad
+            or lat > float(self.lats[-1]) + pad
+            or lon < float(self.lons[0]) - pad
+            or lon > float(self.lons[-1]) + pad
+        ):
+            return fallback[0], fallback[1], 0.05, 0.05
+
+        slice_key, u_2d, v_2d, eu_2d, ev_2d = self._get_slice(month)
+
+        lat_c = float(np.clip(lat, self.lats[0], self.lats[-1]))
+        lon_c = float(np.clip(lon, self.lons[0], self.lons[-1]))
+
+        i1 = int(np.searchsorted(self.lats, lat_c))
+        i1 = min(max(i1, 1), len(self.lats) - 1)
+        i0 = i1 - 1
+
+        j1 = int(np.searchsorted(self.lons, lon_c))
+        j1 = min(max(j1, 1), len(self.lons) - 1)
+        j0 = j1 - 1
+
+        dlat = float(self.lats[i1] - self.lats[i0])
+        dlon = float(self.lons[j1] - self.lons[j0])
+        ty = (lat_c - float(self.lats[i0])) / dlat if dlat > 0 else 0.0
+        tx = (lon_c - float(self.lons[j0])) / dlon if dlon > 0 else 0.0
+
+        corners = (
+            (i0, j0, (1.0 - ty) * (1.0 - tx)),
+            (i0, j1, (1.0 - ty) * tx),
+            (i1, j0, ty * (1.0 - tx)),
+            (i1, j1, ty * tx),
+        )
+
+        w_sum = 0.0
+        u_acc = 0.0
+        v_acc = 0.0
+        eu_acc = 0.0
+        ev_acc = 0.0
+        eu_w = 0.0
+        ev_w = 0.0
+
+        for ii, jj, w in corners:
+            if w <= 0.0:
+                continue
+            u_val = float(u_2d[ii, jj])
+            v_val = float(v_2d[ii, jj])
+            if math.isfinite(u_val) and math.isfinite(v_val):
+                w_sum += w
+                u_acc += w * u_val
+                v_acc += w * v_val
+                if eu_2d is not None:
+                    eu_val = float(eu_2d[ii, jj])
+                    if math.isfinite(eu_val):
+                        eu_acc += w * eu_val
+                        eu_w += w
+                if ev_2d is not None:
+                    ev_val = float(ev_2d[ii, jj])
+                    if math.isfinite(ev_val):
+                        ev_acc += w * ev_val
+                        ev_w += w
+
+        if w_sum > 0.0:
+            # No-slip coastal boundary condition: masked land corners contribute (0, 0) velocity,
+            # giving exact bilinear interpolation in open ocean (w_sum == 1) and smooth linear
+            # boundary-layer attenuation toward coastlines (0 < w_sum < 1).
+            u_out = u_acc
+            v_out = v_acc
+            eu_out = (eu_acc / eu_w) if eu_w > 0.0 else 0.05
+            ev_out = (ev_acc / ev_w) if ev_w > 0.0 else 0.05
+            return u_out, v_out, eu_out, ev_out
+
+        # All four corners masked (shallow coastal shoal / island edge): query nearest valid ocean cell
+        tree, valid_i, valid_j = self._get_valid_tree(slice_key, u_2d, v_2d)
+        if tree is None:
+            return fallback[0], fallback[1], 0.05, 0.05
+
+        dist_deg, idx = tree.query([lat_c, lon_c], k=1)
+        dist_f = float(dist_deg)
+        if dist_f > self.max_coastal_search_deg:
+            return fallback[0], fallback[1], 0.05, 0.05
+
+        ii = int(valid_i[idx])
+        jj = int(valid_j[idx])
+        # Smooth coastal boundary attenuation so velocities taper naturally onto shallow reefs
+        atten = math.exp(-dist_f / 0.40)
+        u_out = float(u_2d[ii, jj]) * atten
+        v_out = float(v_2d[ii, jj]) * atten
+        eu_out = float(eu_2d[ii, jj]) if (eu_2d is not None and math.isfinite(float(eu_2d[ii, jj]))) else 0.05
+        ev_out = float(ev_2d[ii, jj]) if (ev_2d is not None and math.isfinite(float(ev_2d[ii, jj]))) else 0.05
+        return u_out, v_out, eu_out, ev_out
+
+    def sample_velocity_bilinear(
+        self,
+        lat: float,
+        lon: float,
+        month: Optional[int] = None,
+        fallback: Tuple[float, float] = (0.0, 0.0),
+    ) -> Tuple[float, float]:
+        """Sample bilinearly interpolated (u, v) ocean surface current in m/s."""
+        u, v, _, _ = self.sample_velocity_and_error(lat=lat, lon=lon, month=month, fallback=fallback)
+        return u, v

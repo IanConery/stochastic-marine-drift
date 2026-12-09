@@ -42,7 +42,7 @@ def test_atocha_benchmark_case():
 
 def test_full_benchmark_suite_execution_and_report():
     """Verify execution of all 4 benchmarks achieves >= 85% mean SAR and 100% 95% containment rate."""
-    runner = HistoricalBenchmarkRunner(num_particles=20, dt_seconds=300.0)
+    runner = HistoricalBenchmarkRunner(num_particles=80, dt_seconds=300.0)
     results = runner.run_all(rng_seed=42)
 
     assert len(results) == 4

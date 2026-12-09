@@ -2,7 +2,7 @@
 """Reproduce observational datasets and derived artifacts from public sources.
 
 Runs the full public data ingestion and processing pipeline in dependency order:
-  1. NOAA ETOPO1 bathymetry + NOAA IBTrACS North Atlantic cyclone tracks
+  1. NOAA ETOPO1 bathymetry, IBTrACS North Atlantic cyclone tracks & AOML monthly surface currents
   2. External shipwreck registries (NOAA AWOIS, NOAA ENC Direct, Wikidata, OpenStreetMap)
   3. NOAA AOML Global Drifter Program (GDP) 6-hourly trajectories -> 24h drift legs
   4. Multi-source shipwreck catalog merge, NOAA enrichment, and monthly IBTrACS time series
@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILES = (
     Path("data/raw/environmental/caribbean_etopo1.nc"),
     Path("data/raw/environmental/ibtracs.NA.list.v04r01.csv"),
+    Path("data/raw/environmental/caribbean_currents_monthly.nc"),
 )
 EXTERNAL_FILES = (
     Path("data/raw/external/noaa_awois_caribbean.json"),
@@ -50,7 +51,7 @@ def build_pipeline_commands(
     env_cmd = [python_exe, "scripts/fetch_environmental_data.py"]
     if force:
         env_cmd.append("--force")
-    commands.append(("Fetch & verify NOAA ETOPO1 bathymetry and IBTrACS tracks", env_cmd))
+    commands.append(("Fetch & verify NOAA ETOPO1, IBTrACS, and AOML surface currents", env_cmd))
 
     # 2. External public shipwreck registries
     has_wiki = (root / WIKI_CLEANED_FILE).exists()

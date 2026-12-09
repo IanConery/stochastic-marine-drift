@@ -132,11 +132,11 @@ Simulates multi-century tropical cyclone reworking of seafloor wreck sites from 
 
 ---
 
-## 9. Historical Bi-Directional Validation & Missing-Wreck Search (`bidirectional_search.py`, `validation.py`)
+## 9. Historical Bi-Directional Validation & Missing-Wreck Search (`bidirectional_search.py`, `drift_residual.py`, `validation.py`)
 
-Couples `ForwardDriftSimulator`, `ReverseLagrangianBacktracker`, and `PhysicsInformedNeuralODE` over NOAA ETOPO1 bathymetry (`caribbean_etopo1.nc`) and NOAA IBTrACS cyclones across:
-* **10 Documented Wrecks (1622–2015)**: *Atocha*, *Santa Margarita*, *Urca de Lima*, *HMS Looe*, *HMS Fowey*, *El Cazador*, *SS Central America*, *RMS Rhone*, *SS Valbanera*, and *SS El Faro* — 100.0% 95%-containment (80.0% at 80%), 88.5% mean SAR, 84.8% seafloor termination, and 7.94 km mean centroid error.
-* **3 Undiscovered Wrecks (`MISSING_HISTORICAL_WRECKS`)**: *SS Marine Sulphur Queen* (1963; 87.7% SAR), *1715 Fleet Unfound Consort* (87.4% SAR), and *USS Cyclops* (1918; 85.1% SAR), exported to `data/processed/missing_wrecks_search_polygons.geojson`.
+Couples `ForwardDriftSimulator`, `ReverseLagrangianBacktracker`, `PhysicsInformedNeuralODE`, the trained 784-vessel CoxPH survival model (`foundering_model.pkl`), and the NOAA GDP climatological drift residual corrector (`drift_residual_model.pkl`) over NOAA ETOPO1 bathymetry (`caribbean_etopo1.nc`), NOAA AOML monthly surface currents (`caribbean_currents_monthly.nc`), and NOAA IBTrACS cyclones across:
+* **10 Documented Wrecks (1622–2015)**: *Atocha*, *Santa Margarita*, *Urca de Lima*, *HMS Looe*, *HMS Fowey*, *El Cazador*, *SS Central America*, *RMS Rhone*, *SS Valbanera*, and *SS El Faro* — 100.0% 95%-containment (90.0% at 80%, 40.0% at 50%), 87.5% mean SAR, 85.0% seafloor termination, and 6.99 km mean centroid error.
+* **3 Undiscovered Wrecks (`MISSING_HISTORICAL_WRECKS`)**: *SS Marine Sulphur Queen* (1963; 86.3% SAR), *1715 Fleet Unfound Consort* (87.1% SAR), and *USS Cyclops* (1918; 80.0% SAR), exported to `data/processed/missing_wrecks_search_polygons.geojson`.
 
 ---
 
@@ -145,12 +145,12 @@ Couples `ForwardDriftSimulator`, `ReverseLagrangianBacktracker`, and `PhysicsInf
 * **Unsupervised Corridors & Regimes (`fit_spatial_corridors_dbscan`, `fit_casualty_regimes_pca_kmeans`)**: Haversine `DBSCAN` coastal corridors and `StandardScaler → PCA → k-means` physical regimes across 5,641 multi-source wrecks.
 * **Cyclone Time-Series Forecasting (`run_ibtracs_time_series_forecast`)**: Seasonal decomposition, ADF stationarity testing, `ACF`/`PACF`, and temporal-holdout `ARMA(2,0,1)` / `SARIMA` forecasting on 1950–2025 IBTrACS monthly cyclone energy.
 * **Drift & Bathymetry Residual Modeling (`run_physics_baseline_scenarios`, `run_drift_residual_ablation`, `run_shipwreck_depth_residual_ablation`)**: Top-3 causal physics baselines paired with cross-validated `Ridge`, `LASSO`, and `Huber` residual models on 6,004 NOAA GDP drifter legs (`GroupKFold` by buoy) and 1,102 directly sounded shipwrecks (with in-fold `RegimeClusterFeatureAdder`).
-* **Scenario Weighting & Casualty Classifiers (`run_scenario_weighting_and_ensembles`, `run_historical_fate_classification`, `run_noaa_hazard_classification`)**: Out-of-fold calibrated Top-3 scenario rankers (`KNN`, `LogisticRegression`, `DecisionTree`, `RandomForest`, `HistGradientBoosting`), tree-ensemble drift residuals ($R^2 = 0.766$, `9.59 km` mean error), pre-loss historical fate classification, and 4,332-wreck NOAA S-57 hazard classification.
+* **Scenario Weighting & Casualty Classifiers (`run_scenario_weighting_and_ensembles`, `run_historical_fate_classification`, `run_noaa_hazard_classification`)**: Out-of-fold calibrated Top-3 scenario rankers (`KNN`, `LogisticRegression`, `DecisionTree`, `RandomForest`, `HistGradientBoosting`), tree-ensemble drift residuals ($R^2 = 0.771$, `9.55–9.57 km` mean error), pre-loss historical fate classification, and 4,332-wreck NOAA S-57 hazard classification.
 
 ---
 
 ## 11. Supervised Retraining Pipeline (`retrain_pipeline.py`)
 
-Retrains `DynamicFounderingModel` and `ConvoyBreakdownGNN` on the 784 NOAA-enriched historical vessels (`data/processed/clean_shipwrecks.jsonl`, 590 train / 194 test, 125 right-censored near-misses):
-* Uses NOAA IBTrACS wind exposure, ETOPO1 water depths (including depths sampled at backtracked SPS coordinates), and pre-2010 vs. post-2010 IBTrACS storm crossings with empirical corridor wreck density for the Convoy GAT.
-* Writes holdout metrics (Harrell's $C$-index `0.7514`, Brier score `0.1824`, backtracker SAR `97.2%`, and post-2010 GNN validation loss `0.00168`) to `data/processed/retraining_metrics.json`.
+Retrains `DynamicFounderingModel`, `ConvoyBreakdownGNN`, and `DriftResidualCorrector` on the 784 NOAA-enriched historical vessels (`data/processed/clean_shipwrecks.jsonl`, 590 train / 194 test, 125 right-censored near-misses) and 6,004 NOAA GDP drift pairs:
+* Uses NOAA IBTrACS wind exposure (82.1% real NOAA forcing across 229 precise sites and 415 maritime gazetteer matches), ETOPO1 water depths (including depths sampled at backtracked precise SPS coordinates), pre-2010 vs. post-2010 IBTrACS storm crossings with empirical corridor wreck density for the Convoy GAT, and buoy-grouped `GroupKFold` cross-validation for the climatological drift residual velocity corrector (`data/processed/drift_residual_model.pkl`).
+* Writes holdout metrics (Harrell's $C$-index `0.7673`, Brier score `0.1935`, backtracker SAR `97.1%`, and post-2010 GNN validation loss `0.00142`) to `data/processed/retraining_metrics.json`.

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch NOAA ETOPO1 bathymetry and NOAA IBTrACS North Atlantic cyclone tracks.
+"""Fetch NOAA ETOPO1 bathymetry, IBTrACS cyclone tracks, and AOML surface current climatology.
 
 Downloads and verifies the core environmental forcing layers cached locally under
 data/raw/environmental/:
-  - caribbean_etopo1.nc         (NOAA CoastWatch ERDDAP ETOPO1 1-arc-min relief grid)
-  - ibtracs.NA.list.v04r01.csv  (NOAA NCEI IBTrACS v04r01 North Atlantic best tracks)
+  - caribbean_etopo1.nc          (NOAA CoastWatch ERDDAP ETOPO1 1-arc-min relief grid)
+  - ibtracs.NA.list.v04r01.csv   (NOAA NCEI IBTrACS v04r01 North Atlantic best tracks)
+  - caribbean_currents_monthly.nc (NOAA AOML GDP 0.25-deg monthly surface current climatology)
 """
 
 import argparse
@@ -23,9 +24,11 @@ from src.modules.data_loaders import (
     CARIBBEAN_BOUNDS,
     load_etopo_bathymetry,
     load_ibtracs_tracks,
+    load_ocean_currents,
 )
 
 ERDDAP_ETOPO1_BASE = "https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.nc"
+ERDDAP_CURRENTS_BASE = "https://erddap.aoml.noaa.gov/gdp/erddap/griddap/drifter_monthlymeans.nc"
 IBTRACS_NA_URL = (
     "https://www.ncei.noaa.gov/data/"
     "international-best-track-archive-for-climate-stewardship-ibtracs/"
@@ -43,6 +46,19 @@ def build_etopo1_url(
     """Build NOAA CoastWatch ERDDAP griddap URL for an ETOPO1 latitude/longitude subset."""
     query = f"altitude[({lat_min:.1f}):1:({lat_max:.1f})][({lon_min:.1f}):1:({lon_max:.1f})]"
     return f"{ERDDAP_ETOPO1_BASE}?{urllib.parse.quote(query, safe='():,.-')}"
+
+
+def build_currents_url(
+    lat_min: float = CARIBBEAN_BOUNDS[0],
+    lat_max: float = CARIBBEAN_BOUNDS[1],
+    lon_min: float = CARIBBEAN_BOUNDS[2],
+    lon_max: float = CARIBBEAN_BOUNDS[3],
+) -> str:
+    """Build NOAA AOML ERDDAP griddap URL for monthly surface current climatology (U, V, eU, eV)."""
+    # drifter_monthlymeans dimension order is (ClimatologicalMonth, longitude, latitude)
+    slc = f"[(0):1:(11)][({lon_min:.1f}):1:({lon_max:.1f})][({lat_min:.1f}):1:({lat_max:.1f})]"
+    query = ",".join(f"{var}{slc}" for var in ("U", "V", "eU", "eV"))
+    return f"{ERDDAP_CURRENTS_BASE}?{urllib.parse.quote(query, safe='():,.-')}"
 
 
 def _download_file(url: str, dest: Path, timeout: float = 120.0, retries: int = 3) -> Path:
@@ -105,9 +121,31 @@ def fetch_ibtracs(dest: Path, force: bool = False) -> Path:
     return dest
 
 
+def fetch_ocean_currents(
+    dest: Path,
+    bounds: tuple[float, float, float, float] = CARIBBEAN_BOUNDS,
+    force: bool = False,
+) -> Path:
+    """Download and validate the NOAA AOML 0.25-degree monthly surface current climatology."""
+    if dest.exists() and not force:
+        print(f"Using existing ocean currents NetCDF: {dest}")
+    else:
+        url = build_currents_url(*bounds)
+        print(f"Downloading NOAA AOML monthly surface currents -> {dest} ...")
+        _download_file(url, dest, timeout=180.0)
+
+    grid = load_ocean_currents(dest)
+    print(
+        f"  Verified ocean currents grid: shape={grid.u_m_s.shape}, "
+        f"lat=[{grid.lats[0]:.3f}, {grid.lats[-1]:.3f}], "
+        f"lon=[{grid.lons[0]:.3f}, {grid.lons[-1]:.3f}]"
+    )
+    return dest
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Fetch NOAA ETOPO1 bathymetry and NOAA IBTrACS North Atlantic best-track data."
+        description="Fetch NOAA ETOPO1 bathymetry, IBTrACS tracks, and AOML surface current climatology."
     )
     parser.add_argument("--out-dir", default="data/raw/environmental")
     parser.add_argument(
@@ -116,10 +154,11 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         metavar=("LAT_MIN", "LAT_MAX", "LON_MIN", "LON_MAX"),
         default=list(CARIBBEAN_BOUNDS),
-        help="ETOPO1 subset bounding box (default: 8.0 36.0 -99.0 -54.0).",
+        help="Gridded subset bounding box (default: 8.0 36.0 -99.0 -54.0).",
     )
     parser.add_argument("--skip-etopo", action="store_true", help="Skip ETOPO1 bathymetry download.")
     parser.add_argument("--skip-ibtracs", action="store_true", help="Skip IBTrACS download.")
+    parser.add_argument("--skip-currents", action="store_true", help="Skip AOML monthly currents download.")
     parser.add_argument("--force", action="store_true", help="Re-download files even if cached locally.")
     args = parser.parse_args(argv)
 
@@ -130,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
         fetch_etopo1(out_dir / "caribbean_etopo1.nc", bounds=bounds, force=args.force)
     if not args.skip_ibtracs:
         fetch_ibtracs(out_dir / "ibtracs.NA.list.v04r01.csv", force=args.force)
+    if not args.skip_currents:
+        fetch_ocean_currents(out_dir / "caribbean_currents_monthly.nc", bounds=bounds, force=args.force)
 
     return 0
 
