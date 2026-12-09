@@ -25,9 +25,9 @@ def heuristic_text_parser(raw_text: str) -> VesselExtractionRecord:
     """
     text_lower = raw_text.lower()
 
-    # 1. Vessel Name Extraction
+    # 1. Vessel Name Extraction (case-insensitive vessel type prefix, capitalized name)
     name_match = re.search(
-        r"(?:hms|ship|vessel|galleon|sloop|brig|nao)\s+([A-Z][a-zA-Z\s'\-]{2,25})",
+        r"\b(?i:hms|uss|ss|ship|vessel|galleon|sloop|brig|nao)\s+([A-Z][a-zA-Z\s'\-]{2,25})",
         raw_text,
     )
     if name_match:
@@ -71,13 +71,16 @@ def heuristic_text_parser(raw_text: str) -> VesselExtractionRecord:
     if ton_match:
         tonnage = float(ton_match.group(1))
 
-    # 6. Draft
+    # 6. Draft (inspect the matched unit rather than arbitrary substrings elsewhere in text)
     draft_meters = None
-    draft_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:meters|m|feet|ft)\s*(?:draft|draught)", text_lower)
+    draft_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(meters|metres|m|feet|foot|ft)\s*(?:draft|draught)",
+        text_lower,
+    )
     if draft_match:
         val = float(draft_match.group(1))
-        # If stated in feet, convert to meters
-        if "foot" in text_lower or "feet" in text_lower or "ft" in text_lower:
+        unit = draft_match.group(2)
+        if unit in ("foot", "feet", "ft"):
             draft_meters = round(val * 0.3048, 2)
         else:
             draft_meters = round(val, 2)

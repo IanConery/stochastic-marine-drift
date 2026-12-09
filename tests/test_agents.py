@@ -1,19 +1,16 @@
-"""Unit tests for Phase 4 archival extraction, Kev/Jev judge, and epistemic priors."""
+"""Unit tests for archival extraction, Kev/Jev judge, and epistemic priors."""
 
 import math
 import numpy as np
-import pytest
 
 from src.agents.epistemic import (
     calibrate_epistemic_prior,
     derive_prior_from_text,
 )
 from src.agents.judge import (
-    evaluate_extraction_quality,
     heuristic_judge_evaluation,
 )
 from src.agents.parser import (
-    extract_vessel_record,
     heuristic_text_parser,
 )
 from src.agents.schemas import (

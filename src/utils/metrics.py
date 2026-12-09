@@ -5,7 +5,7 @@ import math
 from typing import Any, Dict, List, Tuple
 import numpy as np
 
-from src.utils.geo import METERS_PER_DEGREE_LAT, haversine_distance_m, lat_lon_to_meters_offsets
+from src.utils.geo import haversine_distance_m, lat_lon_to_meters_offsets
 
 
 @dataclass
@@ -66,7 +66,7 @@ def compute_containment_status(
     simulated_lons: List[float],
     true_lat: float,
     true_lon: float,
-) -> Tuple[bool, bool, bool, float, float]:
+) -> Tuple[bool, bool, bool, float, float, float]:
     """Evaluate whether true coordinates fall within 50%, 80%, and 95% ensemble spatial contours.
 
     Args:
@@ -78,7 +78,9 @@ def compute_containment_status(
     Returns:
         Tuple of (in_50, in_80, in_95, model_area_95_km2, centroid_lat, centroid_lon).
     """
-    if len(simulated_lats) < 3 or len(simulated_lons) < 3:
+    if len(simulated_lats) != len(simulated_lons):
+        raise ValueError("simulated_lats and simulated_lons must have identical lengths.")
+    if len(simulated_lats) < 3:
         raise ValueError("At least 3 particle coordinates required to compute containment.")
 
     centroid_lat = float(np.mean(simulated_lats))
@@ -87,7 +89,7 @@ def compute_containment_status(
     # Compute Euclidean distance in meters from centroid on local tangent plane
     ref_lat = centroid_lat
     distances_from_center_m = []
-    for lat, lon in zip(simulated_lats, simulated_lons):
+    for lat, lon in zip(simulated_lats, simulated_lons, strict=True):
         dx, dy = lat_lon_to_meters_offsets(lat, lon, ref_lat, centroid_lon)
         distances_from_center_m.append(math.hypot(dx, dy))
 

@@ -1,9 +1,9 @@
-"""Spatio-Temporal Graph Neural Network (ST-GNN) for colonial Caribbean convoy breakdown prediction."""
+"""Graph Attention Network (GAT) for colonial Caribbean convoy breakdown prediction."""
 
 import json
 import math
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 import networkx as nx
 import numpy as np
 import torch
@@ -13,7 +13,6 @@ from torch_geometric.nn import GATConv
 
 from src.modules.extreme_event import TropicalCyclone
 from src.utils.geo import (
-    METERS_PER_DEGREE_LAT,
     haversine_bearing_deg,
     haversine_distance_m,
     meters_to_lat_lon_offsets,
@@ -93,6 +92,7 @@ def load_convoy_network(
 
                 edge_records.append({
                     "edge_id": props.get("edge_id", f"{src_id}_{dst_id}"),
+                    "name": props.get("name", f"{src_id} to {dst_id}"),
                     "source": src_id,
                     "target": dst_id,
                     "src_idx": src_idx,
@@ -114,7 +114,7 @@ def load_convoy_network(
 
     # Base node feature: [lat / 90, lon / 180, is_port (1/0), is_choke_point (1/0)]
     node_features = []
-    for nid, d in graph.nodes(data=True):
+    for _nid, d in graph.nodes(data=True):
         is_port = 1.0 if d.get("node_type") == "port" else 0.0
         is_choke = 1.0 if d.get("node_type") == "choke_point" else 0.0
         node_features.append([d["lat"] / 90.0, d["lon"] / 180.0, is_port, is_choke])
@@ -213,7 +213,7 @@ class ConvoyCohesionEvaluator:
         else:
             self.model = ConvoyBreakdownGNN(node_dim=6, edge_dim=5, hidden_dim=32)
             if weights_path and os.path.exists(weights_path):
-                state_dict = torch.load(weights_path, map_location="cpu")
+                state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
                 self.model.load_state_dict(state_dict)
             self.model.eval()
 
@@ -275,9 +275,10 @@ class ConvoyCohesionEvaluator:
                 mid_lon = (src_data["lon"] + dst_data["lon"]) / 2.0
                 u_w, v_w, _ = cyclone.evaluate_at_point(mid_lat, mid_lon)
                 wind_bearing = (math.degrees(math.atan2(u_w, v_w)) + 360.0) % 360.0
-                # Headwind opposition angle: 1.0 when wind directly opposes route bearing
+                # Headwind opposition: wind_bearing is direction wind blows TO, bearing_deg is route direction TO.
+                # Opposing headwind (angle_diff == 180 deg) -> +1.0; tailwind (0 deg) -> -1.0.
                 angle_diff_rad = math.radians(abs((wind_bearing - bearing_deg + 180.0) % 360.0 - 180.0))
-                headwind_component = math.cos(angle_diff_rad)  # Positive for opposing headwind
+                headwind_component = -math.cos(angle_diff_rad)
                 dist_mid_cyclone = haversine_distance_m(mid_lat, mid_lon, cyclone.eye_lat, cyclone.eye_lon) / 1000.0
                 storm_intensity = max(0.0, 1.0 - (dist_mid_cyclone / 400.0))
             else:
@@ -313,12 +314,15 @@ class ConvoyCohesionEvaluator:
         self.model.eval()
 
         # Place fleet along the route corridors
+        edge_by_id = {rec["edge_id"]: (idx, rec) for idx, rec in enumerate(self.edge_records)}
         fleet_positions: Dict[str, int] = {}
-        vessels_per_edge = max(1, fleet_size // max(1, len(route_corridor_ids)))
+        num_route_edges = max(1, len(route_corridor_ids))
         for eid in route_corridor_ids:
-            for rec in self.edge_records:
-                if rec["edge_id"] == eid:
-                    fleet_positions[rec["source"]] = fleet_positions.get(rec["source"], 0) + vessels_per_edge
+            if eid in edge_by_id:
+                _, rec = edge_by_id[eid]
+                fleet_positions[rec["source"]] = fleet_positions.get(rec["source"], 0) + max(
+                    1, round(fleet_size / num_route_edges)
+                )
 
         x, edge_attr = self.build_dynamic_features(cyclone=cyclone, fleet_positions=fleet_positions)
 
@@ -326,33 +330,37 @@ class ConvoyCohesionEvaluator:
             p_detach, scatter_vecs = self.model(x, self.base_data.edge_index, edge_attr)
 
         edge_evaluations: List[Dict[str, Any]] = []
+        remaining_vessels = float(fleet_size)
         total_stragglers = 0.0
 
-        for e_idx, rec in enumerate(self.edge_records):
-            eid = rec["edge_id"]
-            if eid in route_corridor_ids:
-                prob = float(p_detach[e_idx, 0].item())
-                scatter_u = float(scatter_vecs[e_idx, 0].item())
-                scatter_v = float(scatter_vecs[e_idx, 1].item())
+        for eid in route_corridor_ids:
+            if eid not in edge_by_id:
+                continue
+            e_idx, rec = edge_by_id[eid]
+            prob = float(p_detach[e_idx, 0].item())
+            scatter_u = float(scatter_vecs[e_idx, 0].item())
+            scatter_v = float(scatter_vecs[e_idx, 1].item())
 
-                scatter_spd_knots = math.hypot(scatter_u, scatter_v) * 1.94384
-                scatter_bearing = (math.degrees(math.atan2(scatter_u, scatter_v)) + 360.0) % 360.0
+            scatter_spd_knots = math.hypot(scatter_u, scatter_v) * 1.94384
+            scatter_bearing = (math.degrees(math.atan2(scatter_u, scatter_v)) + 360.0) % 360.0
 
-                expected_stragglers = round(vessels_per_edge * prob, 2)
-                total_stragglers += expected_stragglers
+            assigned = round(remaining_vessels, 2)
+            expected_stragglers = round(remaining_vessels * prob, 2)
+            remaining_vessels = max(0.0, remaining_vessels - expected_stragglers)
+            total_stragglers += expected_stragglers
 
-                edge_evaluations.append({
-                    "edge_id": eid,
-                    "name": rec.get("name", eid),
-                    "source": rec["source"],
-                    "target": rec["target"],
-                    "detachment_probability": round(prob, 4),
-                    "assigned_vessels": vessels_per_edge,
-                    "expected_stragglers": expected_stragglers,
-                    "scatter_vector_m_s": [round(scatter_u, 3), round(scatter_v, 3)],
-                    "scatter_speed_knots": round(scatter_spd_knots, 2),
-                    "scatter_bearing_deg": round(scatter_bearing, 1),
-                })
+            edge_evaluations.append({
+                "edge_id": eid,
+                "name": rec.get("name", eid),
+                "source": rec["source"],
+                "target": rec["target"],
+                "detachment_probability": round(prob, 4),
+                "assigned_vessels": assigned,
+                "expected_stragglers": expected_stragglers,
+                "scatter_vector_m_s": [round(scatter_u, 3), round(scatter_v, 3)],
+                "scatter_speed_knots": round(scatter_spd_knots, 2),
+                "scatter_bearing_deg": round(scatter_bearing, 1),
+            })
 
         return {
             "fleet_size": fleet_size,
@@ -417,76 +425,187 @@ class ConvoyCohesionEvaluator:
         return {"type": "FeatureCollection", "features": features}
 
 
+def sample_ibtracs_storm_scenes(
+    ibtracs_path: str = "data/raw/environmental/ibtracs.NA.list.v04r01.csv",
+    n_train: int = 18,
+    n_val: int = 6,
+    seed: int = 42,
+) -> Tuple[List[Optional[TropicalCyclone]], List[Optional[TropicalCyclone]]]:
+    """Sample diverse real NOAA IBTrACS hurricane snapshots split strictly by season (train <= 2010, val > 2010).
+
+    Falls back gracefully to representative historical hurricane scenes if the local IBTrACS CSV
+    is absent (e.g., lightweight CI environments).
+    """
+    from pathlib import Path
+    from src.modules.data_loaders import ibtracs_row_to_cyclone, load_ibtracs_tracks
+
+    path = Path(ibtracs_path)
+    if path.exists():
+        tracks = load_ibtracs_tracks(path)
+        # Filter to hurricane-strength track points (>= 64 kt) inside the core Caribbean / Straits routes
+        strong = tracks[
+            (tracks["wind_kt"].fillna(0.0) >= 64.0)
+            & (tracks["lat"].between(11.0, 31.0))
+            & (tracks["lon"].between(-95.0, -60.0))
+        ]
+        # Take peak point per unique storm SID to maximize geographic & synoptic diversity
+        peaks = strong.sort_values("wind_kt", ascending=False).drop_duplicates(subset=["sid"])
+        train_pool = peaks[(peaks["season"] >= 1950) & (peaks["season"] <= 2010)]
+        val_pool = peaks[peaks["season"] > 2010]
+
+        if len(train_pool) >= 4 and len(val_pool) >= 2:
+            tr_sample = train_pool.sample(n=min(n_train, len(train_pool)), random_state=seed)
+            va_sample = val_pool.sample(n=min(n_val, len(val_pool)), random_state=seed + 1)
+            train_cycs: List[Optional[TropicalCyclone]] = [ibtracs_row_to_cyclone(r) for _, r in tr_sample.iterrows()] + [None]
+            val_cycs: List[Optional[TropicalCyclone]] = [ibtracs_row_to_cyclone(r) for _, r in va_sample.iterrows()] + [None]
+            return train_cycs, val_cycs
+
+    # Fallback scenes if IBTrACS CSV is not downloaded
+    fallback_train: List[Optional[TropicalCyclone]] = [
+        TropicalCyclone("Atocha_1622", 1622, 24.5, -82.0, 55.0, 940.0, 45.0),
+        TropicalCyclone("Plate_Fleet_1715", 1715, 27.5, -80.0, 50.0, 948.0, 50.0),
+        TropicalCyclone("San_Narciso_1867", 1867, 18.4, -64.8, 51.4, 952.0, 32.0),
+        None,
+    ]
+    fallback_val: List[Optional[TropicalCyclone]] = [
+        TropicalCyclone("Joaquin_2015", 2015, 23.3, -73.5, 58.1, 945.0, 28.0),
+        None,
+    ]
+    return fallback_train, fallback_val
+
+
+def _compute_empirical_corridor_wreck_risk(
+    evaluator: ConvoyCohesionEvaluator,
+    wrecks_csv: str = "data/processed/multi_source_shipwrecks.csv",
+    radius_km: float = 65.0,
+) -> torch.Tensor:
+    """Compute normalized empirical historical shipwreck density along each route corridor (0..1)."""
+    from pathlib import Path
+    import pandas as pd
+    from src.utils.geo import haversine_distance_m
+
+    n_edges = len(evaluator.edge_records)
+    path = Path(wrecks_csv)
+    if not path.exists():
+        return torch.zeros((n_edges, 1), dtype=torch.float32)
+
+    df = pd.read_csv(path, usecols=["wreck_lat", "wreck_lon"])
+    w_lats = df["wreck_lat"].to_numpy(dtype=np.float64)
+    w_lons = df["wreck_lon"].to_numpy(dtype=np.float64)
+
+    counts = np.zeros(n_edges, dtype=np.float64)
+    for i, rec in enumerate(evaluator.edge_records):
+        coords = rec["coordinates"]
+        mid_lon, mid_lat = coords[len(coords) // 2]
+        # Fast bounding box prefilter before exact haversine
+        mask = (np.abs(w_lats - mid_lat) <= 1.0) & (np.abs(w_lons - mid_lon) <= 1.0)
+        cand_la = w_lats[mask]
+        cand_lo = w_lons[mask]
+        c = 0
+        for la, lo in zip(cand_la, cand_lo, strict=True):
+            if haversine_distance_m(mid_lat, mid_lon, float(la), float(lo)) <= radius_km * 1000.0:
+                c += 1
+        counts[i] = math.log1p(c)
+
+    max_c = float(counts.max())
+    if max_c > 0.0:
+        counts /= max_c
+    return torch.tensor(counts, dtype=torch.float32).unsqueeze(-1)
+
+
+def _compute_edge_physical_targets(
+    evaluator: ConvoyCohesionEvaluator,
+    edge_attr: torch.Tensor,
+    cyclone: Optional[TropicalCyclone],
+    empirical_wreck_risk: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Compute physically grounded detachment probabilities and local cyclone-aligned scatter vectors."""
+    hazard = edge_attr[:, 1:2]
+    headwind = torch.clamp(edge_attr[:, 3:4], min=0.0)
+    storm_int = edge_attr[:, 4:5]
+
+    target_p = torch.clamp(
+        hazard * 0.30 + empirical_wreck_risk * 0.20 + storm_int * 0.45 + headwind * 0.25,
+        0.0,
+        0.95,
+    )
+
+    # Align scatter vector with actual local storm wind vector at corridor midpoint (not hardcoded direction)
+    scatter_rows = []
+    for i, rec in enumerate(evaluator.edge_records):
+        if cyclone is not None:
+            coords = rec["coordinates"]
+            mid_lon, mid_lat = coords[len(coords) // 2]
+            uc, vc, _ = cyclone.evaluate_at_point(mid_lat, mid_lon)
+            # ~3.5% leeway drift velocity capped to [-2.8, 2.8] m/s
+            su = max(-2.8, min(2.8, 0.035 * uc))
+            sv = max(-2.8, min(2.8, 0.035 * vc))
+            scatter_rows.append([su, sv])
+        else:
+            s_val = float(storm_int[i, 0].item())
+            scatter_rows.append([0.0 * s_val, 0.0 * s_val])
+    target_scatter = torch.tensor(scatter_rows, dtype=torch.float32)
+    return target_p, target_scatter
+
+
 def train_convoy_gnn(
     evaluator: ConvoyCohesionEvaluator,
     epochs: int = 40,
     lr: float = 0.01,
     save_path: str = "data/processed/convoy_gnn.pt",
+    ibtracs_path: str = "data/raw/environmental/ibtracs.NA.list.v04r01.csv",
+    wrecks_csv: str = "data/processed/multi_source_shipwrecks.csv",
 ) -> List[float]:
-    """Train ConvoyBreakdownGNN on synthetic historical storm-crossing scenarios.
+    """Train ConvoyBreakdownGNN on real NOAA IBTrACS hurricane crossings + empirical corridor wreck density.
 
-    Teaches the GNN the physical principle that edges with high opposing headwinds,
-    severe hurricane storm intensity, and hazardous choke points have high detachment rates.
+    Trains strictly on historical IBTrACS seasons <= 2010 and evaluates out-of-sample validation loss
+    on unseen post-2010 IBTrACS storms (stored on `evaluator.last_val_loss`).
     """
     model = evaluator.model
     model.train()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.MSELoss()
 
+    train_cyclones, val_cyclones = sample_ibtracs_storm_scenes(ibtracs_path=ibtracs_path)
+    emp_risk = _compute_empirical_corridor_wreck_risk(evaluator, wrecks_csv=wrecks_csv)
+
+    # Precompute dynamic graph tensors per storm scene for fast, deterministic epochs
+    train_scenes = []
+    for cyc in train_cyclones:
+        x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc)
+        tp, ts = _compute_edge_physical_targets(evaluator, edge_attr, cyc, emp_risk)
+        train_scenes.append((x, edge_attr, tp, ts))
+
+    val_scenes = []
+    for cyc in val_cyclones:
+        x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc)
+        tp, ts = _compute_edge_physical_targets(evaluator, edge_attr, cyc, emp_risk)
+        val_scenes.append((x, edge_attr, tp, ts))
+
     loss_history: List[float] = []
-
-    # Create synthetic storm scenarios
-    cyclones = [
-        # Severe hurricane passing over Marquesas / Florida Keys (like Atocha 1622)
-        TropicalCyclone(
-            storm_name="Atocha_1622",
-            year=1622,
-            eye_lat=24.5,
-            eye_lon=-82.0,
-            v_max_m_s=55.0,
-            p_central_hpa=940.0,
-            r_max_km=45.0,
-        ),
-        # Hurricane traversing northern Cuba and Canaveral (like 1715 Plate Fleet)
-        TropicalCyclone(
-            storm_name="Plate_Fleet_1715",
-            year=1715,
-            eye_lat=27.5,
-            eye_lon=-80.0,
-            v_max_m_s=50.0,
-            p_central_hpa=948.0,
-            r_max_km=50.0,
-        ),
-        # Calm Caribbean baseline
-        None,
-    ]
-
-    for epoch in range(epochs):
+    for _epoch in range(epochs):
         epoch_loss = 0.0
-        for cyc in cyclones:
+        for x, edge_attr, target_p, target_scatter in train_scenes:
             optimizer.zero_grad()
-            x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc)
             p_detach, scatter_vecs = model(x, evaluator.base_data.edge_index, edge_attr)
-
-            # Target detachment probability: grounded in physical edge features
-            # High storm intensity + high hazard level + opposing headwind -> high detachment
-            hazard = edge_attr[:, 1:2]
-            headwind = torch.clamp(edge_attr[:, 3:4], min=0.0)
-            storm_int = edge_attr[:, 4:5]
-
-            target_p = torch.clamp(hazard * 0.4 + storm_int * 0.5 + headwind * 0.3, 0.0, 0.95)
-
-            # Target scatter velocity aligns with storm wind displacement
-            target_scatter = torch.cat([storm_int * 1.5, storm_int * -1.0], dim=-1)
-
             loss = loss_fn(p_detach, target_p) + 0.5 * loss_fn(scatter_vecs, target_scatter)
             loss.backward()
             optimizer.step()
             epoch_loss += float(loss.item())
+        loss_history.append(epoch_loss / max(1, len(train_scenes)))
 
-        loss_history.append(epoch_loss / len(cyclones))
-
+    # Out-of-sample validation loss on held-out post-2010 IBTrACS storm seasons
     model.eval()
+    val_total = 0.0
+    with torch.no_grad():
+        for x, edge_attr, target_p, target_scatter in val_scenes:
+            p_detach, scatter_vecs = model(x, evaluator.base_data.edge_index, edge_attr)
+            val_loss = loss_fn(p_detach, target_p) + 0.5 * loss_fn(scatter_vecs, target_scatter)
+            val_total += float(val_loss.item())
+    evaluator.last_val_loss = val_total / max(1, len(val_scenes))
+    evaluator.last_train_scenes = len(train_scenes)
+    evaluator.last_val_scenes = len(val_scenes)
+
     os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
     torch.save(model.state_dict(), save_path)
     return loss_history

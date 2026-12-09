@@ -1,6 +1,5 @@
 """Standard calibrated vessel profiles and hierarchical archetype factories."""
 
-import math
 from typing import Dict
 
 from src.profiles.vessel_class import MacroArchetype, RigType, VesselProfile

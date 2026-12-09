@@ -1,18 +1,15 @@
-"""Unit and integration tests for Phase 5 forward Monte Carlo drift engine and crew state machine."""
+"""Unit and integration tests for the forward Monte Carlo drift engine and crew state machine."""
 
 import json
 import math
 import numpy as np
-import pytest
 
 from src.agents.schemas import EpistemicPrior
 from src.models.forward_drift import (
-    DriftParticle,
     EnvironmentalConditions,
     ForwardDriftSimulator,
     ParticleState,
 )
-from src.modules.collision import BathymetricGrid
 from src.profiles.presets import BERMUDA_SLOOP_1710, SPANISH_GALLEON_1620
 
 

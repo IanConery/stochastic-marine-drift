@@ -6,9 +6,7 @@ import pytest
 
 from src.modules.current import (
     compute_ekman_surface_velocity,
-    compute_total_surface_drift_current,
     coriolis_parameter,
-    drag_coefficient_wu,
     interpolate_current_with_depth,
 )
 from src.modules.deep_water import (
@@ -32,7 +30,7 @@ from src.modules.wind import (
     wind_components_from_speed_dir,
     wind_speed_and_direction,
 )
-from src.profiles.presets import SPANISH_GALLEON_1620, MODERN_CONTAINER_2015
+from src.profiles.presets import SPANISH_GALLEON_1620
 
 
 # =========================================================================

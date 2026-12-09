@@ -1,8 +1,7 @@
-"""Unit and integration tests for Phase 10 retraining pipeline and evaluation metrics."""
+"""Unit and integration tests for the supervised retraining pipeline and evaluation metrics."""
 
 import os
 from pathlib import Path
-import pytest
 import pandas as pd
 
 from src.models.retrain_pipeline import (

@@ -1,9 +1,8 @@
 """System-One decision judge integrating Kev (open-source) and Jev (TypeSafe) protocols."""
 
-import json
 import logging
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional
 import requests
 
 from src.agents.schemas import JudgeEvaluationRecord, VesselExtractionRecord
@@ -62,20 +61,27 @@ def heuristic_judge_evaluation(
 
     # Tier 1 indicators (Direct eyewitness captain/officer journal)
     t1_patterns = [
-        r"\bi\b", r"\bmy journal\b", r"\bour ship\b", r"\bwe struck\b",
-        r"\bcaptain's log\b", r"\bat \d+ bells\b", r"\bour rudder\b",
-        r"\bwe cast anchor\b", r"\bwe cut away our mast\b"
+        r"\bi\s+(?:ordered|saw|sighted|recorded|logged|observed|struck|cut|cast|lost)\b",
+        r"\b(?:my|our) journal\b",
+        r"\bour ship\b",
+        r"\bwe struck\b",
+        r"\bwe took on\b",
+        r"\bcaptain's log\b",
+        r"\bat \d+ bells\b",
+        r"\bour rudder\b",
+        r"\bwe cast anchor\b",
+        r"\bwe cut away our mast\b",
+    ]
+    # Tier 3 indicators (Retrospective colonial inquest / rumor)
+    t3_patterns = [
+        r"\breported in havana\b", r"\brumor\b", r"\brumors\b", r"\bletter to the governor\b",
+        r"\bsome months later\b", r"\bit is believed\b", r"\bsupposed to have foundered\b",
+        r"\bnews reached\b", r"\binquest\b",
     ]
     if any(re.search(pat, text_lower) for pat in t1_patterns):
         tier = 1
         tier_confidence = 0.95
-    # Tier 3 indicators (Retrospective colonial inquest / rumor)
-    t3_patterns = [
-        r"\breported in havana\b", r"\brumor\b", r"\bletter to the governor\b",
-        r"\bsome months later\b", r"\bit is believed\b", r"\bsupposed to have foundered\b",
-        r"\bnews reached\b", r"\binquest\b"
-    ]
-    if any(re.search(pat, text_lower) for pat in t3_patterns):
+    elif any(re.search(pat, text_lower) for pat in t3_patterns):
         tier = 3
         tier_confidence = 0.88
 
@@ -175,7 +181,7 @@ def evaluate_extraction_quality(
     Returns:
         JudgeEvaluationRecord.
     """
-    if use_remote_judge and settings.judge_enabled:
+    if use_remote_judge and settings.judge_enabled and settings.judge_provider != "heuristic":
         result = query_systemone_endpoint(
             raw_text=raw_text,
             record=record,

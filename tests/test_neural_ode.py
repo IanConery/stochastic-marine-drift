@@ -1,7 +1,6 @@
 """Unit and integration tests for Physics-Informed Neural ODE (PINN-ODE) inverse dynamics."""
 
 import torch
-import pytest
 
 from src.models.neural_ode import (
     ContinuousODESolver,
@@ -70,7 +69,6 @@ def test_navier_stokes_incompressibility_loss():
 def test_speed_penalty_calculation():
     """Verify speed penalty is zero when below threshold and positive when above."""
     pinn = PhysicsInformedNeuralODE(max_velocity_knots=6.0)
-    max_ms = pinn.max_speed_ms
 
     # Below threshold velocities
     v_sub = torch.tensor([[1.0, 1.0]], dtype=torch.float32)  # norm ~ 1.41 < 3.08

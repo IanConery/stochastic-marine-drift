@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Fetch NOAA ETOPO1 bathymetry and NOAA IBTrACS North Atlantic cyclone tracks.
+
+Downloads and verifies the core environmental forcing layers cached locally under
+data/raw/environmental/:
+  - caribbean_etopo1.nc         (NOAA CoastWatch ERDDAP ETOPO1 1-arc-min relief grid)
+  - ibtracs.NA.list.v04r01.csv  (NOAA NCEI IBTrACS v04r01 North Atlantic best tracks)
+"""
+
+import argparse
+from pathlib import Path
+import shutil
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.modules.data_loaders import (
+    CARIBBEAN_BOUNDS,
+    load_etopo_bathymetry,
+    load_ibtracs_tracks,
+)
+
+ERDDAP_ETOPO1_BASE = "https://coastwatch.pfeg.noaa.gov/erddap/griddap/etopo180.nc"
+IBTRACS_NA_URL = (
+    "https://www.ncei.noaa.gov/data/"
+    "international-best-track-archive-for-climate-stewardship-ibtracs/"
+    "v04r01/access/csv/ibtracs.NA.list.v04r01.csv"
+)
+USER_AGENT = "StochasticMarineDrift/0.1 (research)"
+
+
+def build_etopo1_url(
+    lat_min: float = CARIBBEAN_BOUNDS[0],
+    lat_max: float = CARIBBEAN_BOUNDS[1],
+    lon_min: float = CARIBBEAN_BOUNDS[2],
+    lon_max: float = CARIBBEAN_BOUNDS[3],
+) -> str:
+    """Build NOAA CoastWatch ERDDAP griddap URL for an ETOPO1 latitude/longitude subset."""
+    query = f"altitude[({lat_min:.1f}):1:({lat_max:.1f})][({lon_min:.1f}):1:({lon_max:.1f})]"
+    return f"{ERDDAP_ETOPO1_BASE}?{urllib.parse.quote(query, safe='():,.-')}"
+
+
+def _download_file(url: str, dest: Path, timeout: float = 120.0, retries: int = 3) -> Path:
+    """Stream a URL to disk atomically using a temporary file with retry backoff."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.with_suffix(dest.suffix + ".tmp")
+
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp, tmp_path.open("wb") as out:
+                shutil.copyfileobj(resp, out, length=1024 * 256)
+            tmp_path.replace(dest)
+            return dest
+        except Exception as exc:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            if attempt == retries - 1:
+                raise RuntimeError(f"Download failed for {url}: {exc}") from exc
+            time.sleep(2.0 * (attempt + 1))
+
+    raise RuntimeError("Unreachable")
+
+
+def fetch_etopo1(
+    dest: Path,
+    bounds: tuple[float, float, float, float] = CARIBBEAN_BOUNDS,
+    force: bool = False,
+) -> Path:
+    """Download and validate the Caribbean/W-Atlantic NOAA ETOPO1 NetCDF grid."""
+    if dest.exists() and not force:
+        print(f"Using existing ETOPO1 grid: {dest}")
+    else:
+        url = build_etopo1_url(*bounds)
+        print(f"Downloading NOAA ETOPO1 bathymetry -> {dest} ...")
+        _download_file(url, dest, timeout=180.0)
+
+    grid = load_etopo_bathymetry(dest)
+    print(
+        f"  Verified ETOPO1 grid: shape={grid.depth_matrix_m.shape}, "
+        f"lat=[{grid.lats[0]:.2f}, {grid.lats[-1]:.2f}], "
+        f"lon=[{grid.lons[0]:.2f}, {grid.lons[-1]:.2f}]"
+    )
+    return dest
+
+
+def fetch_ibtracs(dest: Path, force: bool = False) -> Path:
+    """Download and validate the NOAA NCEI IBTrACS v04r01 North Atlantic CSV."""
+    if dest.exists() and not force:
+        print(f"Using existing IBTrACS CSV: {dest}")
+    else:
+        print(f"Downloading NOAA IBTrACS North Atlantic tracks -> {dest} ...")
+        _download_file(IBTRACS_NA_URL, dest, timeout=180.0)
+
+    tracks = load_ibtracs_tracks(dest)
+    print(
+        f"  Verified IBTrACS tracks: {len(tracks):,} points in study basin "
+        f"({tracks['sid'].nunique():,} storms, {tracks['season'].min()}..{tracks['season'].max()})"
+    )
+    return dest
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Fetch NOAA ETOPO1 bathymetry and NOAA IBTrACS North Atlantic best-track data."
+    )
+    parser.add_argument("--out-dir", default="data/raw/environmental")
+    parser.add_argument(
+        "--bounds",
+        nargs=4,
+        type=float,
+        metavar=("LAT_MIN", "LAT_MAX", "LON_MIN", "LON_MAX"),
+        default=list(CARIBBEAN_BOUNDS),
+        help="ETOPO1 subset bounding box (default: 8.0 36.0 -99.0 -54.0).",
+    )
+    parser.add_argument("--skip-etopo", action="store_true", help="Skip ETOPO1 bathymetry download.")
+    parser.add_argument("--skip-ibtracs", action="store_true", help="Skip IBTrACS download.")
+    parser.add_argument("--force", action="store_true", help="Re-download files even if cached locally.")
+    args = parser.parse_args(argv)
+
+    out_dir = Path(args.out_dir)
+    bounds = tuple(args.bounds)
+
+    if not args.skip_etopo:
+        fetch_etopo1(out_dir / "caribbean_etopo1.nc", bounds=bounds, force=args.force)
+    if not args.skip_ibtracs:
+        fetch_ibtracs(out_dir / "ibtracs.NA.list.v04r01.csv", force=args.force)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

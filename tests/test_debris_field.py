@@ -2,7 +2,6 @@
 
 import json
 import math
-import pytest
 
 from src.models.debris_field import (
     DebrisField,

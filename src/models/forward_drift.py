@@ -8,8 +8,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from src.agents.schemas import EpistemicPrior
-from src.models.debris_field import DebrisField, estimate_debris_field, meters_to_lat_lon_offsets
-from src.modules.collision import BathymetricGrid, GroundingEvent, check_particle_grounding
+from src.models.debris_field import DebrisField, estimate_debris_field
+from src.modules.collision import BathymetricGrid, check_particle_grounding
 from src.modules.current import compute_total_surface_drift_current
 from src.modules.deep_water import simulate_3d_descent
 from src.modules.extreme_event import TropicalCyclone
@@ -17,9 +17,7 @@ from src.modules.stokes import compute_stokes_drift_vector
 from src.modules.wind import perturb_wind_vector, wind_speed_and_direction
 from src.profiles.presets import SPANISH_GALLEON_1620
 from src.profiles.vessel_class import VesselProfile
-
-# Geographic constants
-METERS_PER_DEGREE_LAT = 111139.0
+from src.utils.geo import meters_to_lat_lon_offsets
 
 
 class ParticleState(str, Enum):
@@ -104,17 +102,18 @@ class ForwardSimulationResult:
 
     def summary(self) -> Dict[str, Any]:
         """Generate high-level statistical summary of simulation outcomes."""
-        grounded_pct = (len(self.grounded_particles) / self.total_count) * 100.0
-        foundered_pct = (len(self.foundered_particles) / self.total_count) * 100.0
-        active_pct = (len(self.active_particles) / self.total_count) * 100.0
+        denom = self.total_count if self.total_count > 0 else 1
+        grounded_pct = (len(self.grounded_particles) / denom) * 100.0
+        foundered_pct = (len(self.foundered_particles) / denom) * 100.0
+        active_pct = (len(self.active_particles) / denom) * 100.0
 
         seafloor_lats = [
-            p.seafloor_lat or p.lat
+            p.seafloor_lat if p.seafloor_lat is not None else p.lat
             for p in self.particles
             if p.is_terminal
         ]
         seafloor_lons = [
-            p.seafloor_lon or p.lon
+            p.seafloor_lon if p.seafloor_lon is not None else p.lon
             for p in self.particles
             if p.is_terminal
         ]
@@ -132,8 +131,8 @@ class ForwardSimulationResult:
             "foundered_percentage": round(foundered_pct, 1),
             "active_surviving_count": len(self.active_particles),
             "active_percentage": round(active_pct, 1),
-            "mean_resting_lat": round(mean_resting_lat, 5) if mean_resting_lat else None,
-            "mean_resting_lon": round(mean_resting_lon, 5) if mean_resting_lon else None,
+            "mean_resting_lat": round(mean_resting_lat, 5) if mean_resting_lat is not None else None,
+            "mean_resting_lon": round(mean_resting_lon, 5) if mean_resting_lon is not None else None,
         }
 
     def to_geojson(self) -> Dict[str, Any]:
@@ -157,8 +156,8 @@ class ForwardSimulationResult:
                 })
             elif p.state == ParticleState.FOUNDERED:
                 # Add seafloor touchdown point
-                dest_lon = p.seafloor_lon or p.lon
-                dest_lat = p.seafloor_lat or p.lat
+                dest_lon = p.seafloor_lon if p.seafloor_lon is not None else p.lon
+                dest_lat = p.seafloor_lat if p.seafloor_lat is not None else p.lat
                 features.append({
                     "type": "Feature",
                     "geometry": {
@@ -203,8 +202,8 @@ class ForwardSimulationResult:
         Returns:
             Tuple of (lat_bins, lon_bins, normalized_density_matrix).
         """
-        lats = [p.seafloor_lat or p.lat for p in self.particles if p.is_terminal]
-        lons = [p.seafloor_lon or p.lon for p in self.particles if p.is_terminal]
+        lats = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in self.particles if p.is_terminal]
+        lons = [p.seafloor_lon if p.seafloor_lon is not None else p.lon for p in self.particles if p.is_terminal]
 
         if not lats:
             return np.array([]), np.array([]), np.array([[]])
@@ -234,6 +233,7 @@ class ForwardDriftSimulator:
         dt_seconds: float = 600.0,
         num_particles: int = 100,
         enable_crew_behavior: bool = True,
+        initial_damage_fraction: float = 0.0,
         rng_seed: Optional[int] = 42,
     ) -> None:
         self.profile = profile
@@ -242,6 +242,7 @@ class ForwardDriftSimulator:
         self.dt_seconds = dt_seconds
         self.num_particles = num_particles
         self.enable_crew_behavior = enable_crew_behavior
+        self.initial_damage_fraction = max(0.0, min(0.90, float(initial_damage_fraction)))
         self.rng = np.random.default_rng(rng_seed)
 
     def _initialize_particles(
@@ -265,9 +266,10 @@ class ForwardDriftSimulator:
             # Random initial jibe sign (starboard +1 vs port -1)
             jibe = 1 if self.rng.random() > 0.5 else -1
 
-            # Base stress threshold with stochastic variability (+-20%)
-            base_threshold = 100.0 / self.profile.structural_fatigue_rate
-            threshold = base_threshold * float(self.rng.uniform(0.8, 1.2))
+            # Base structural endurance threshold with stochastic hull-condition variability (+-20%).
+            # NOTE: structural_fatigue_rate scales stress_rate in the time loop, so do not divide
+            # base_threshold by structural_fatigue_rate (avoids double-squaring fatigue differences).
+            threshold = 100.0 * float(self.rng.uniform(0.8, 1.2))
 
             initial_state = (
                 ParticleState.SAILING_DAMAGED
@@ -283,7 +285,7 @@ class ForwardDriftSimulator:
                 jibe_sign=jibe,
                 cargo_mass_kg=60000.0,
                 buoyancy_factor=0.35,
-                cumulative_stress=0.0,
+                cumulative_stress=threshold * self.initial_damage_fraction,
                 stress_threshold=threshold,
                 trajectory=[(0.0, p_lat, p_lon)],
             )
@@ -326,16 +328,15 @@ class ForwardDriftSimulator:
 
         if cwl_slope > 0.0:
             cwl_speed = cwl_slope * wind_speed + cwl_offset
+            if particle.state == ParticleState.HEAVED_TO:
+                cwl_speed *= 0.5
         else:
             cwl_speed = dwl_speed * math.tan(math.radians(divergence_deg))
 
-        # Rotate relative to wind heading
-        leeway_heading_deg = (wind_dir_to + particle.jibe_sign * divergence_deg) % 360.0
-        leeway_rad = math.radians(leeway_heading_deg)
-        total_leeway_speed = math.hypot(dwl_speed, cwl_speed)
-
-        u_leeway = total_leeway_speed * math.sin(leeway_rad)
-        v_leeway = total_leeway_speed * math.cos(leeway_rad)
+        # Orthogonal projection: downwind along wind_dir_to, crosswind +/-90 deg starboard/port
+        wind_rad = math.radians(wind_dir_to)
+        u_leeway = dwl_speed * math.sin(wind_rad) + particle.jibe_sign * cwl_speed * math.cos(wind_rad)
+        v_leeway = dwl_speed * math.cos(wind_rad) - particle.jibe_sign * cwl_speed * math.sin(wind_rad)
 
         return u_leeway, v_leeway
 
@@ -413,13 +414,19 @@ class ForwardDriftSimulator:
                 )
                 wind_speed = math.hypot(u_wind_pert, v_wind_pert)
 
-                # 2. Waves and Stokes Drift
+                # 2. Waves and Stokes Drift (dynamically amplify sea state under active tropical cyclone)
                 hs = env.wave_height_hs_m
                 tp = env.wave_period_tp_s
+                wave_dir = env.wave_direction_deg
+                if env.active_cyclone is not None and wind_speed > 15.0:
+                    # Fetch-limited cyclonic sea state scaling (Young 1988 approximation)
+                    hs = max(hs, min(14.5, 0.22 * wind_speed))
+                    tp = max(tp, min(14.0, 0.26 * wind_speed))
+                    _, wave_dir = wind_speed_and_direction(u_wind_pert, v_wind_pert)
                 u_stokes, v_stokes = compute_stokes_drift_vector(
                     wave_height_m=hs,
                     peak_period_s=tp,
-                    wave_direction_deg=env.wave_direction_deg,
+                    wave_direction_deg=wave_dir,
                 )
 
                 # 3. Surface Currents & Ekman Deflection
@@ -475,7 +482,7 @@ class ForwardDriftSimulator:
                     continue
 
                 # 7. Dynamic Hull Stress Accumulation & Crew State Machine
-                wave_steepness = hs / max(1.0, 9.80665 * (tp**2))
+                wave_steepness = (2.0 * math.pi * hs) / max(1.0, 9.80665 * (tp**2))
                 stress_rate = (
                     (wind_speed / 15.0) ** 1.5
                     + (hs / 3.0) ** 2.0
@@ -489,11 +496,13 @@ class ForwardDriftSimulator:
                 should_founder = False
                 if self.survival_model is not None:
                     macro_val = getattr(self.profile.macro_archetype, "value", str(self.profile.macro_archetype))
+                    # Scale profile freeboard relative to baseline buoyancy (0.35) so jettisoning cargo raises freeboard
+                    effective_freeboard = self.profile.freeboard_meters * (p.buoyancy_factor / 0.35)
                     step_hazard = self.survival_model.predict_instantaneous_hazard(
                         hs_m=hs,
                         tp_s=tp,
                         wind_speed_ms=wind_speed,
-                        freeboard_m=self.profile.freeboard_meters * p.buoyancy_factor,
+                        freeboard_m=effective_freeboard,
                         cumulative_stress=p.cumulative_stress,
                         vessel_subtype=self.profile.class_name,
                         macro_archetype=macro_val,
@@ -516,7 +525,7 @@ class ForwardDriftSimulator:
                         sps_y_m=0.0,
                         seafloor_depth_m=max(10.0, water_depth),
                         profile=self.profile,
-                        current_field_fn=lambda x, y, z: (env.deep_current_u_m_s, env.deep_current_v_m_s),
+                        current_field_fn=lambda _x, _y, _z: (env.deep_current_u_m_s, env.deep_current_v_m_s),
                     )
 
                     d_seafloor_lat, d_seafloor_lon = meters_to_lat_lon_offsets(final_x_m, final_y_m, p.lat)
@@ -533,12 +542,12 @@ class ForwardDriftSimulator:
                         profile=self.profile,
                     )
 
-                    p.terminal_info = {
+                    p.terminal_info.update({
                         "cause": "dynamic_hull_stress_failure",
                         "sinking_depth_m": water_depth,
                         "descent_time_seconds": round(descent_time_s, 1),
                         "time_hours": round((current_t + self.dt_seconds) / 3600.0, 2),
-                    }
+                    })
                     continue
 
         return ForwardSimulationResult(

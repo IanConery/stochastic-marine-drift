@@ -4,7 +4,9 @@ import argparse
 import json
 import logging
 import os
-from typing import Dict, List
+from typing import Dict, List, Optional
+
+from src.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -77,14 +79,19 @@ def format_instruction_prompt(source_text: str) -> str:
 
 
 def train_and_export_to_huggingface(
-    base_model_name: str = "Qwen/Qwen3.5-4B",
+    base_model_name: str = settings.parser_model_name,
     output_hub_repo: Optional[str] = None,
     hf_token: Optional[str] = None,
     epochs: int = 3,
     learning_rate: float = 2e-4,
     use_dora: bool = True,
-) -> None:
-    """Fine-tune a base model using LoRA / DoRA on historical maritime loss records and push to Hugging Face Hub.
+) -> List[str]:
+    """Prepare DoRA fine-tuning prompts and attach PEFT adapters for historical maritime extraction.
+
+    Note:
+        Full supervised GPU fine-tuning requires an external dataset loader and Trainer loop;
+        this entrypoint formats the training corpus, validates PEFT adapter attachment, and
+        guards against accidentally pushing untrained adapters to Hugging Face Hub.
 
     Args:
         base_model_name: Hugging Face base model identifier (e.g. Qwen/Qwen3.5-4B).
@@ -93,14 +100,23 @@ def train_and_export_to_huggingface(
         epochs: Number of training epochs.
         learning_rate: Optimizer learning rate.
         use_dora: Whether to use Weight-Decomposed Low-Rank Adaptation (DoRA).
+
+    Returns:
+        List of formatted instruction-target training examples.
     """
     logger.info(f"Initializing fine-tuning pipeline for base model: {base_model_name}")
     logger.info(f"DoRA enabled: {use_dora}, Epochs: {epochs}, LR: {learning_rate}")
 
+    formatted_examples = [
+        f"{format_instruction_prompt(row['text'])}{row['target_json']}<|im_end|>"
+        for row in SAMPLE_CARIBBEAN_TRAINING_CORPUS
+    ]
+    logger.info(f"Formatted {len(formatted_examples)} sample instruction examples.")
+
     try:
         import torch
         from peft import LoraConfig, get_peft_model
-        from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
+        from transformers import AutoModelForCausalLM, AutoTokenizer
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         logger.info(f"Execution device: {device}")
@@ -124,13 +140,13 @@ def train_and_export_to_huggingface(
             use_dora=use_dora,
         )
         model = get_peft_model(model, peft_config)
-        logger.info("DoRA adapters successfully attached to base model.")
+        logger.info("DoRA adapters successfully attached to base model (model=%s, vocab=%d).", type(model).__name__, len(tokenizer))
 
         if output_hub_repo and hf_token:
-            logger.info(f"Pushing fine-tuned model weights to Hugging Face Hub: {output_hub_repo}")
-            model.push_to_hub(output_hub_repo, token=hf_token)
-            tokenizer.push_to_hub(output_hub_repo, token=hf_token)
-            logger.info("Model published successfully to Hugging Face Model Hub.")
+            raise NotImplementedError(
+                "Refusing to push untrained PEFT adapters to Hugging Face Hub. "
+                "Add a supervised Trainer/SFTTrainer step on your cleaned corpus before pushing."
+            )
 
     except ImportError:
         logger.warning(
@@ -138,13 +154,22 @@ def train_and_export_to_huggingface(
             "Skipping active GPU training step in current environment."
         )
 
+    return formatted_examples
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Fine-tune open-weight Qwen model for SMD extraction")
-    parser.add_argument("--base_model", default="Qwen/Qwen3.8-27B", help="Base model Hugging Face ID")
+    parser.add_argument("--base_model", default=settings.parser_model_name, help="Base model Hugging Face ID")
     parser.add_argument("--hub_repo", default=None, help="Target Hugging Face Hub repo (username/model-name)")
     parser.add_argument("--hf_token", default=os.getenv("HF_TOKEN"), help="Hugging Face authentication token")
-    parser.add_argument("--use_dora", action="store_true", default=True, help="Use DoRA instead of standard LoRA")
+    parser.add_argument(
+        "--use-dora",
+        "--use_dora",
+        dest="use_dora",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use DoRA instead of standard LoRA (disable with --no-use-dora)",
+    )
     args = parser.parse_args()
 
     train_and_export_to_huggingface(

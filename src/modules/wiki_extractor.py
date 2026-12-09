@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, Generator, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -155,35 +155,131 @@ class WikiMaritimeExtractor:
     DEFAULT_MIN_LON = -98.0
     DEFAULT_MAX_LON = -55.0
 
-    # Regional keyword anchors
+    # Regional keyword anchors (word-boundary matched across full body)
     REGIONAL_KEYWORDS = {
         "caribbean", "florida", "bahamas", "cuba", "havana", "jamaica",
         "hispaniola", "puerto rico", "gulf of mexico", "bermuda", "antilles",
-        "barbados", "haiti", "virgin islands", "yucatan", "belize", "honduras",
-        "cartagena", "veracruz", "panama", "portobelo", "key west", "marquesas",
-        "dry tortugas", "crooked island", "silver bank", "quicksands", "looe key"
+        "barbados", "haiti", "virgin islands", "yucatan", "yucatán", "belize",
+        "honduras", "cartagena", "veracruz", "panama", "portobelo", "key west",
+        "marquesas", "dry tortugas", "crooked island", "silver bank",
+        "quicksands", "looe key", "cayman", "trinidad", "tobago", "martinique",
+        "guadeloupe", "curacao", "curaçao", "aruba", "st. eustatius",
+        "sint eustatius", "tortuga", "santo domingo", "florida keys",
+        "florida straits", "straits of florida", "windward passage",
+        "mona passage", "turks and caicos", "nassau", "port royal",
+        "nombre de dios", "campeche", "galveston", "new orleans", "mobile bay",
+        "pensacola", "tampa bay", "cape canaveral", "sargasso",
     }
+    REGIONAL_PATTERN = re.compile(
+        r"\b(?:" + "|".join(re.escape(k) for k in sorted(REGIONAL_KEYWORDS, key=len, reverse=True)) + r")\b",
+        re.IGNORECASE,
+    )
+
+    # Pre-compiled filter patterns
+    TRAILING_SECTION_RE = re.compile(
+        r"\n==\s*(?:See also|References|Notes|External links|Further reading|Bibliography|Sources)\s*==",
+        re.IGNORECASE,
+    )
+    NON_MARITIME_INFOBOXES = (
+        "{{infobox settlement",
+        "{{infobox film",
+        "{{infobox television",
+        "{{infobox book",
+        "{{infobox album",
+        "{{infobox song",
+        "{{infobox bridge",
+        "{{infobox aircraft",
+        "{{infobox person",
+        "{{infobox officeholder",
+        "{{infobox biography",
+        "{{infobox building",
+        "{{infobox church",
+        "{{infobox school",
+        "{{infobox river",
+        "{{infobox protected area",
+        "{{infobox mountain",
+        "{{infobox island",
+        "{{infobox military conflict",
+        "{{infobox event",
+        "{{infobox company",
+        "{{infobox organization",
+        "{{infobox airport",
+        "{{infobox station",
+        "{{infobox road",
+        "{{infobox video game",
+        "{{infobox sport",
+    )
+    REJECT_TITLE_PREFIXES = (
+        "economy of", "geography of", "history of", "politics of", "culture of",
+        "fauna of", "flora of", "climate of", "list of", "outline of", "timeline of",
+    )
+    REJECT_TITLE_RE = re.compile(
+        r"(?:^\d{4}$|\bin piracy\b|\bin spain\b|\bin panama\b|\bin archaeology\b|"
+        r"\bhurricane season\b|\bblockade of\b|\bshooting\b|\bbridge collapse\b|"
+        r"\bmassacre\b|\bhostage crisis\b|\bstate park\b|\bdisappearance\b|"
+        r"\bmeters down\b|\badventure landing\b)",
+        re.IGNORECASE,
+    )
+    CASUALTY_CATS = (
+        "shipwreck", "maritime incident", "ships sinking", "ships sunk",
+        "ships lost", "ships grounded", "treasure fleet", "lost at sea",
+        "age of sail shipwrecks", "vessels sunk", "boats sunk",
+    )
+    CASUALTY_TEXT_RE = re.compile(
+        r"\b(?:sank|sunk|shipwreck(?:ed)?|foundered|capsized|ran aground|struck a reef|"
+        r"grounded on|wrecked|scuttled|lost with all hands|driven ashore|beached|"
+        r"jettisoned|dismasted|torpedoed|submerged\s+(?:port|city|harbor|harbour)|"
+        r"went down|broke up on|dashed on the rocks)\b",
+        re.IGNORECASE,
+    )
+    SHIP_FATE_LINE_RE = re.compile(r"\|\s*Ship\s+fate\s*=\s*([^\n]+)", re.IGNORECASE)
+    SHIP_STATUS_LINE_RE = re.compile(r"\|\s*Ship\s+status\s*=\s*([^\n]+)", re.IGNORECASE)
+    ACTIVE_OR_SCRAPPED_RE = re.compile(
+        r"\b(?:in service|active|scrapped|broken up|sold for scrap|museum ship|preserved|"
+        r"decommissioned|laid up|under construction)\b",
+        re.IGNORECASE,
+    )
+    VESSEL_TITLE_MARKERS = (
+        "(ship)", "(shipwreck)", "(galleon)", "(frigate)", "(sloop)", "(schooner)",
+        "(brig)", "(brigantine)", "(barque)", "(steamer)", "(steamship)", "(submarine)",
+        "(yacht)", "(vessel)", "(boat)", "(tug)", "(freighter)", "(tanker)",
+        "HMS ", "USS ", "SS ", "RMS ", "SV ", "MV ", "MS ", "CS ", "HMAS ", "HMCS ",
+        "Spanish ship ", "French ship ", "Dutch ship ", "Treasure Fleet", "Plate Fleet",
+        "Wreck of ",
+    )
 
     # Vessel taxonomy regex rules
     ARCHETYPE_PATTERNS = [
-        (re.compile(r"\b(galleon|ship of the line|first[- ]rate|second[- ]rate|third[- ]rate|fourth[- ]rate|fifth[- ]rate|frigate|nao|fluyt|urca|carrack|man[- ]of[- ]war)\b", re.IGNORECASE), MacroArchetype.THREE_MAST_SQUARE, RigType.SQUARE, 3),
+        (re.compile(r"\b(steamship|steamer|container ship|freighter|tanker|bulk carrier|ro-ro|motor vessel|diesel|ironclad|battleship|destroyer|cruiser|submarine|minesweeper|gunboat|tugboat|cargo ship|ocean liner|passenger ship|ferry)\b", re.IGNORECASE), MacroArchetype.MODERN_UNMASTED, RigType.UNMASTED_POWER, 0),
+        (re.compile(r"\b(galleon|ship of the line|first[- ]rate|second[- ]rate|third[- ]rate|fourth[- ]rate|fifth[- ]rate|frigate|nao|fluyt|urca|carrack|man[- ]of[- ]war|east indiaman|barque|bark|full-rigged ship|clipper)\b", re.IGNORECASE), MacroArchetype.THREE_MAST_SQUARE, RigType.SQUARE, 3),
         (re.compile(r"\b(brig|snow|brigantine)\b", re.IGNORECASE), MacroArchetype.TWO_MAST_SQUARE, RigType.SQUARE, 2),
-        (re.compile(r"\b(schooner|ketch|bilander)\b", re.IGNORECASE), MacroArchetype.TWO_MAST_FORE_AFT, RigType.FORE_AND_AFT, 2),
-        (re.compile(r"\b(sloop|cutter|shallop|pennace|pinnace)\b", re.IGNORECASE), MacroArchetype.ONE_MAST_FORE_AFT, RigType.FORE_AND_AFT, 1),
-        (re.compile(r"\b(steamship|steamer|container ship|freighter|tanker|bulk carrier|ro-ro)\b", re.IGNORECASE), MacroArchetype.MODERN_UNMASTED, RigType.UNMASTED_POWER, 0),
+        (re.compile(r"\b(schooner|ketch|bilander|yawl)\b", re.IGNORECASE), MacroArchetype.TWO_MAST_FORE_AFT, RigType.FORE_AND_AFT, 2),
+        (re.compile(r"\b(sloop|cutter|shallop|pennace|pinnace|catboat)\b", re.IGNORECASE), MacroArchetype.ONE_MAST_FORE_AFT, RigType.FORE_AND_AFT, 1),
     ]
 
-    # Coordinate regex patterns
+    # Coordinate regex patterns (covering Wiki DMS, DM, decimal directional, signed decimal, inline DMS, inline decimal)
+    COORD_TEMPLATE_DMS = re.compile(
+        r"\{\{coord\s*\|\s*(\d{1,2})\s*\|\s*(\d{1,2})\s*(?:\|\s*([0-9.]+)\s*)?\|\s*([NS])\s*\|\s*(\d{1,3})\s*\|\s*(\d{1,2})\s*(?:\|\s*([0-9.]+)\s*)?\|\s*([EW])",
+        re.IGNORECASE,
+    )
+    COORD_TEMPLATE_DEC_DIR = re.compile(
+        r"\{\{coord\s*\|\s*(\d{1,2}(?:\.\d+)?)\s*\|\s*([NS])\s*\|\s*(\d{1,3}(?:\.\d+)?)\s*\|\s*([EW])",
+        re.IGNORECASE,
+    )
+    COORD_TEMPLATE_SIGNED_DEC = re.compile(
+        r"\{\{coord\s*\|\s*([-+]?\d{1,2}\.\d+)\s*\|\s*([-+]?\d{1,3}\.\d+)",
+        re.IGNORECASE,
+    )
     COORD_PATTERN_DMS = re.compile(
-        r"(\d{1,2})[°\s]+(\d{1,2})[′'\s]*([0-9.]+)?[\"″]?\s*([NS])[\s,]+(\d{1,3})[°\s]+(\d{1,2})[′'\s]*([0-9.]+)?[\"″]?\s*([EW])",
+        r"(\d{1,2})\s*°\s*(\d{1,2})\s*[′']\s*(?:([0-9.]+)\s*[\"″]?)?\s*([NS])[\s,;]+(\d{1,3})\s*°\s*(\d{1,2})\s*[′']\s*(?:([0-9.]+)\s*[\"″]?)?\s*([EW])",
+        re.IGNORECASE,
+    )
+    COORD_PATTERN_DEC_DIR = re.compile(
+        r"(\d{1,2}\.\d{1,6})\s*°?\s*([NS])[\s,;]+(\d{1,3}\.\d{1,6})\s*°?\s*([EW])",
         re.IGNORECASE,
     )
     COORD_PATTERN_DECIMAL = re.compile(
         r"([-+]?\d{1,2}\.\d{2,6})[\s,]+([-+]?\d{1,3}\.\d{2,6})",
-        re.IGNORECASE,
-    )
-    COORD_PATTERN_WIKI_TEMPLATE = re.compile(
-        r"\{\{coord\|(\d{1,2})\|(\d{1,2})\|([0-9.]+)?\|?([NS])\|(\d{1,3})\|(\d{1,2})\|([0-9.]+)?\|?([EW])",
         re.IGNORECASE,
     )
 
@@ -200,56 +296,129 @@ class WikiMaritimeExtractor:
         self.min_lon = min_lon
         self.max_lon = max_lon
 
+    def _in_bounds(self, lat: float, lon: float) -> bool:
+        return self.min_lat <= lat <= self.max_lat and self.min_lon <= lon <= self.max_lon
+
+    def _strip_trailing_sections(self, text: str) -> str:
+        """Trim References/See also/External links sections to prevent citation false positives."""
+        match = self.TRAILING_SECTION_RE.search(text)
+        return text[: match.start()] if match else text
+
     def extract_coordinates(self, text: str) -> Tuple[Optional[float], Optional[float]]:
         """Extract WGS84 latitude and longitude in decimal degrees from article text or infobox."""
-        # 1. Try {{coord|lat_d|lat_m|...}} Wikipedia template
-        match_tmpl = self.COORD_PATTERN_WIKI_TEMPLATE.search(text)
-        if match_tmpl:
-            lat_d, lat_m, lat_s, lat_dir, lon_d, lon_m, lon_s, lon_dir = match_tmpl.groups()
+        candidates: List[Tuple[float, float]] = []
+
+        # 1. {{coord|d|m|[s]|N/S|d|m|[s]|E/W}} Wikipedia DMS/DM template
+        for m in self.COORD_TEMPLATE_DMS.finditer(text):
+            lat_d, lat_m, lat_s, lat_dir, lon_d, lon_m, lon_s, lon_dir = m.groups()
             lat = float(lat_d) + float(lat_m) / 60.0 + (float(lat_s or 0.0) / 3600.0)
             if lat_dir.upper() == "S":
                 lat = -lat
             lon = float(lon_d) + float(lon_m) / 60.0 + (float(lon_s or 0.0) / 3600.0)
             if lon_dir.upper() == "W":
                 lon = -lon
-            return lat, lon
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                candidates.append((lat, lon))
 
-        # 2. Try Degrees Minutes Seconds (DMS)
-        match_dms = self.COORD_PATTERN_DMS.search(text)
-        if match_dms:
-            lat_d, lat_m, lat_s, lat_dir, lon_d, lon_m, lon_s, lon_dir = match_dms.groups()
+        # 2. {{coord|lat|N/S|lon|E/W}} Wikipedia decimal directional template
+        for m in self.COORD_TEMPLATE_DEC_DIR.finditer(text):
+            lat = float(m.group(1))
+            if m.group(2).upper() == "S":
+                lat = -lat
+            lon = float(m.group(3))
+            if m.group(4).upper() == "W":
+                lon = -lon
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                candidates.append((lat, lon))
+
+        # 3. {{coord|lat|lon}} Wikipedia signed decimal template
+        for m in self.COORD_TEMPLATE_SIGNED_DEC.finditer(text):
+            lat, lon = float(m.group(1)), float(m.group(2))
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                candidates.append((lat, lon))
+
+        # 4. Inline DMS text (e.g., 24° 32′ 48″ N, 81° 24′ 18″ W)
+        for m in self.COORD_PATTERN_DMS.finditer(text):
+            lat_d, lat_m, lat_s, lat_dir, lon_d, lon_m, lon_s, lon_dir = m.groups()
             lat = float(lat_d) + float(lat_m) / 60.0 + (float(lat_s or 0.0) / 3600.0)
             if lat_dir.upper() == "S":
                 lat = -lat
             lon = float(lon_d) + float(lon_m) / 60.0 + (float(lon_s or 0.0) / 3600.0)
             if lon_dir.upper() == "W":
                 lon = -lon
-            return lat, lon
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                candidates.append((lat, lon))
 
-        # 3. Try standard Decimal notation
+        # 5. Inline decimal directional (e.g., 24.55° N, 82.17° W)
+        for m in self.COORD_PATTERN_DEC_DIR.finditer(text):
+            lat = float(m.group(1))
+            if m.group(2).upper() == "S":
+                lat = -lat
+            lon = float(m.group(3))
+            if m.group(4).upper() == "W":
+                lon = -lon
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                candidates.append((lat, lon))
+
+        # Prefer an explicit coordinate inside the target basin if multiple appear; else return first explicit coord
+        if candidates:
+            for lat, lon in candidates:
+                if self._in_bounds(lat, lon):
+                    return lat, lon
+            return candidates[0]
+
+        # 6. Bare decimal notation (only accepted if within target bounding box to avoid numeric false positives)
         for match_dec in self.COORD_PATTERN_DECIMAL.finditer(text):
             lat_val = float(match_dec.group(1))
             lon_val = float(match_dec.group(2))
             if -90.0 <= lat_val <= 90.0 and -180.0 <= lon_val <= 180.0:
-                if self.min_lat <= lat_val <= self.max_lat and self.min_lon <= lon_val <= self.max_lon:
+                if self._in_bounds(lat_val, lon_val):
                     return lat_val, lon_val
 
         return None, None
 
     def extract_year(self, title: str, text: str, categories: List[str]) -> Optional[int]:
-        """Extract verified loss or incident year."""
-        # Check categories first (e.g., '1622 shipwrecks', 'Maritime incidents in 1744')
+        """Extract verified loss or incident year (prioritizing casualty categories and fate text)."""
+        # 1. Casualty-specific categories first (e.g., '1622 shipwrecks', 'Maritime incidents in 1744')
+        for cat in categories:
+            cat_l = cat.lower()
+            if any(w in cat_l for w in ("shipwreck", "maritime incident", "ships sunk", "ships lost")):
+                m = re.search(r"\b(1[5-9]\d{2}|20[0-2]\d)\b", cat)
+                if m:
+                    return int(m.group(1))
+
+        # 2. Infobox Ship fate year
+        fate_m = self.SHIP_FATE_LINE_RE.search(text[:6000])
+        if fate_m:
+            ym = re.search(r"\b(1[5-9]\d{2}|20[0-2]\d)\b", fate_m.group(1))
+            if ym:
+                return int(ym.group(1))
+
+        # 3. Explicit casualty sentence year in body
+        loss_m = re.search(
+            r"\b(?:sank|sunk|wrecked|foundered|grounded|capsized|lost|beached|scuttled|torpedoed)[^.\n]{0,100}\b(1[5-9]\d{2}|20[0-2]\d)\b",
+            text[:15000],
+            re.IGNORECASE,
+        )
+        if loss_m:
+            return int(loss_m.group(1))
+
+        # 4. General category year
         cat_year = re.search(r"\b(1[5-9]\d{2}|20[0-2]\d)\b", " ".join(categories))
         if cat_year:
             return int(cat_year.group(1))
 
-        # Check title (e.g., 'San Jose (1708)', '1715 Treasure Fleet')
+        # 5. Title year (e.g., 'San Jose (1708)', '1715 Treasure Fleet')
         title_year = re.search(r"\b(1[5-9]\d{2}|20[0-2]\d)\b", title)
         if title_year:
             return int(title_year.group(1))
 
-        # Check first 500 characters of extract text
-        text_year = re.search(r"\b(?:in|during|of|on)\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)?\s*(1[5-9]\d{2}|20[0-2]\d)\b", text[:500], re.IGNORECASE)
+        # 6. Lead text fallback
+        text_year = re.search(
+            r"\b(?:in|during|of|on)\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)?\s*(1[5-9]\d{2}|20[0-2]\d)\b",
+            text[:1500],
+            re.IGNORECASE,
+        )
         if text_year:
             return int(text_year.group(1))
 
@@ -257,7 +426,7 @@ class WikiMaritimeExtractor:
 
     def classify_vessel_archetype(self, title: str, text: str) -> Tuple[MacroArchetype, RigType, int]:
         """Classify vessel into macro-archetype, rig type, and mast count."""
-        corpus_snippet = (title + " " + text[:1000]).lower()
+        corpus_snippet = (title + " " + text[:4000]).lower()
         for pattern, archetype, rig, masts in self.ARCHETYPE_PATTERNS:
             if pattern.search(corpus_snippet):
                 return archetype, rig, masts
@@ -267,7 +436,7 @@ class WikiMaritimeExtractor:
 
     def classify_fate_and_survivorship(self, text: str, categories: List[str]) -> Tuple[CasualtyFate, bool]:
         """Classify casualty fate and determine if observation is right-censored (survived/beached)."""
-        corpus = (text[:1500] + " " + " ".join(categories)).lower()
+        corpus = (text[:12000] + " " + " ".join(categories)).lower()
 
         # Seismic submerged port (e.g. Port Royal)
         if "submerged" in corpus and ("port royal" in corpus or "earthquake" in corpus):
@@ -300,10 +469,11 @@ class WikiMaritimeExtractor:
         if water_depth_m is not None and water_depth_m > 60.0:
             return TaphonomicExposure.SHELTERED_DEEP
 
-        corpus = text[:1000].lower()
+        corpus = text[:8000].lower()
 
         # Enclosed sounds, bays, roadsteads, and harbors offer topographic wave dissipation
-        if any(w in corpus for w in ["harbor", "harbour", "bay", "sound", "lagoon", "roadstead", "road", "anchorage"]):
+        # Use word boundaries so substrings like "broad" or "railroad" do not match "roadstead".
+        if re.search(r"\b(?:harbor|harbour|bay|sound|lagoon|roadstead|anchorage)\b", corpus):
             return TaphonomicExposure.SHELTERED_TOPOGRAPHIC
 
         # Shallow coastal sites (<= 25m) without topographic shelter experience direct wave energy
@@ -318,34 +488,77 @@ class WikiMaritimeExtractor:
         return TaphonomicExposure.EXPOSED_HIGH_ENERGY
 
     def extract_tonnage_and_depth(self, text: str) -> Tuple[Optional[float], Optional[float]]:
-        """Extract displacement tonnage and water depth in meters from text."""
+        """Extract displacement tonnage and water depth in meters from infobox and full article text."""
         tonnage: Optional[float] = None
         water_depth: Optional[float] = None
+        scan = text[:30000]
 
-        # Tonnage extraction
-        tons_match = re.search(r"\b(\d{2,5})\s*(?:tons|toneladas|tonnes|bm)\b", text[:1000], re.IGNORECASE)
-        if tons_match:
+        # 1. Tonnage: prefer Infobox Ship tonnage / displacement fields, then body
+        ib_ton = re.search(
+            r"\|\s*Ship\s+(?:tonnage|displacement)\s*=\s*[^\n]*?(\d[\d,]*(?:\.\d+)?)\s*(?:tons|toneladas|tonnes|bm|grt|nrt|long tons|short tons|\[\[)?",
+            scan[:8000],
+            re.IGNORECASE,
+        )
+        if ib_ton:
             try:
-                tonnage = float(tons_match.group(1))
+                val = float(ib_ton.group(1).replace(",", ""))
+                if 10.0 <= val <= 500000.0:
+                    tonnage = val
             except ValueError:
                 pass
-
-        # Depth extraction (feet or meters)
-        depth_m_match = re.search(r"\b(\d{1,4}(?:\.\d+)?)\s*(?:m|meters|metres)\s*(?:deep|depth|of water)\b", text[:1500], re.IGNORECASE)
-        if depth_m_match:
-            try:
-                water_depth = float(depth_m_match.group(1))
-            except ValueError:
-                pass
-        else:
-            depth_ft_match = re.search(r"\b(\d{1,5})\s*(?:feet|ft)\s*(?:deep|depth|of water)\b", text[:1500], re.IGNORECASE)
-            if depth_ft_match:
+        if tonnage is None:
+            tons_match = re.search(
+                r"\b(\d[\d,]*(?:\.\d+)?)\s*(?:tons|toneladas|tonnes|bm|grt|nrt|long tons|short tons)\b",
+                scan,
+                re.IGNORECASE,
+            )
+            if tons_match:
                 try:
-                    water_depth = float(depth_ft_match.group(1)) * 0.3048
+                    val = float(tons_match.group(1).replace(",", ""))
+                    if 10.0 <= val <= 500000.0:
+                        tonnage = val
+                except ValueError:
+                    pass
+
+        # 2. Water depth: meters, feet, or fathoms across full article body
+        depth_patterns = [
+            (r"\b(\d[\d,]*(?:\.\d+)?)\s*(?:m|meters|metres)\s*(?:deep|depth|of water|below(?:\s+the)?\s+surface)\b", 1.0),
+            (r"\b(?:depth(?:s)? of|lies (?:in|at)|rests (?:in|at)|sank in)\s*(?:about\s+|approximately\s+)?(\d[\d,]*(?:\.\d+)?)\s*(?:m|meters|metres)\b", 1.0),
+            (r"\b(\d[\d,]*(?:\.\d+)?)\s*(?:feet|ft)\s*(?:deep|depth|of water|below(?:\s+the)?\s+surface)\b", 0.3048),
+            (r"\b(?:depth(?:s)? of|lies (?:in|at)|rests (?:in|at)|sank in)\s*(?:about\s+|approximately\s+)?(\d[\d,]*(?:\.\d+)?)\s*(?:feet|ft)\b", 0.3048),
+            (r"\b(\d[\d,]*(?:\.\d+)?)\s*(?:fathoms|fathom)\s*(?:deep|depth|of water)?\b", 1.8288),
+        ]
+        for pat, scale in depth_patterns:
+            m = re.search(pat, scan, re.IGNORECASE)
+            if m:
+                try:
+                    val = float(m.group(1).replace(",", "")) * scale
+                    if 0.5 <= val <= 9000.0:
+                        water_depth = val
+                        break
                 except ValueError:
                     pass
 
         return tonnage, water_depth
+
+    def extract_armament_guns(self, text: str) -> Optional[int]:
+        """Extract vessel gun count from infobox armament or narrative text."""
+        scan = text[:15000]
+        patterns = [
+            r"\|\s*Ship\s+armament\s*=\s*[^\n]*?\b(\d{1,3})\s*(?:×|x|\-pounder|guns?|cannons?)",
+            r"\b(\d{1,3})[- ]gun\b",
+            r"\barmed with\s+(\d{1,3})\s*(?:guns?|cannons?|swivel)",
+        ]
+        for pat in patterns:
+            m = re.search(pat, scan, re.IGNORECASE)
+            if m:
+                try:
+                    guns = int(m.group(1))
+                    if 1 <= guns <= 150:
+                        return guns
+                except ValueError:
+                    pass
+        return None
 
     def filter_article(
         self,
@@ -355,99 +568,101 @@ class WikiMaritimeExtractor:
         dump_source: str = "enwiki-2026-06-01",
         dump_year: int = 2026,
     ) -> Optional[ExtractedWreckCandidate]:
-        """Evaluate raw JSON Wikipedia article record and return structured candidate if relevant."""
+        """Evaluate raw Wikipedia article record and return structured candidate if relevant."""
         title = article.get("title", "")
-        extract = article.get("extract", "")
+        raw_full = article.get("full_text") or article.get("extract", "")
+        body = self._strip_trailing_sections(raw_full)
         categories = article.get("categories", [])
         cats_str = " ".join(categories).lower()
-        full_text = (title + " " + cats_str + " " + extract[:2000]).lower()
-
-        # 1. Reject disambiguation pages, days, lists, and broad overview topics
         title_lower = title.lower()
-        if any(title_lower.startswith(p) for p in [
-            "economy of", "geography of", "history of", "politics of", "culture of",
-            "fauna of", "flora of", "climate of", "list of", "outline of"
-        ]):
+
+        # 1. Fast title & disambiguation rejections
+        if not title or any(title_lower.startswith(p) for p in self.REJECT_TITLE_PREFIXES):
             return None
-        if title_lower in ["atlantic ocean", "caribbean sea", "gulf of mexico"]:
+        if title_lower in ("atlantic ocean", "caribbean sea", "gulf of mexico"):
             return None
+        if self.REJECT_TITLE_RE.search(title):
+            return None
+        if "-class " in title_lower and "shipwreck" not in cats_str:
+            return None
+        if "disambiguation" in cats_str or any(c.lower().startswith("days of ") for c in categories):
+            return None
+
+        head_lower = body[:5000].lower()
         if (
-            any("disambiguation" in c for c in cats_str.split())
-            or "may refer to:" in extract[:600].lower()
-            or "{{disambiguation" in extract[:600].lower()
-            or "{{wiktionary" in extract[:600].lower()
+            "may refer to:" in head_lower[:600]
+            or "{{disambiguation" in head_lower[:600]
+            or "{{wiktionary" in head_lower[:600]
         ):
             return None
-        if any(c.lower().startswith("days of ") for c in categories):
-            return None
 
-        # 2. Reject human biography unless explicit ship infobox is present
+        # 2. Infobox & biography gating
         has_ship_infobox = any(
-            ib in extract[:5000].lower()
-            for ib in ["{{infobox ship", "{{infobox shipwreck", "{{infobox watercraft"]
+            ib in head_lower
+            for ib in ("{{infobox ship", "{{infobox shipwreck", "{{infobox watercraft")
         )
-        has_bio_cats = any("births" in c.lower() for c in categories) and any("deaths" in c.lower() for c in categories)
-        if has_bio_cats and not has_ship_infobox:
+        if not has_ship_infobox:
+            if any(ib in head_lower for ib in self.NON_MARITIME_INFOBOXES):
+                return None
+            if any("births" in c.lower() for c in categories) and any("deaths" in c.lower() for c in categories):
+                return None
+
+        # 3. Require maritime vessel/shipwreck subject AND explicit casualty / near-miss evidence
+        has_casualty_cat = any(w in cats_str for w in self.CASUALTY_CATS)
+        has_vessel_title = any(p in title for p in self.VESSEL_TITLE_MARKERS)
+        is_maritime_subject = has_ship_infobox or has_casualty_cat or has_vessel_title
+        if not is_maritime_subject:
             return None
 
-        # 3. Must relate to maritime casualty, shipwreck, fleet, or historical naval action
-        is_maritime_casualty = (
-            has_ship_infobox
-            or any(
-                w in cats_str
-                for w in [
-                    "shipwreck", "maritime incident", "ships sinking", "ships sunk", "ships lost",
-                    "naval battle", "treasure fleet", "grounded", "foundered", "lost at sea",
-                    "age of sail shipwrecks", "ships of the line", "galleon", "frigate", "flota"
-                ]
-            )
-            or any(
-                p in title
-                for p in [
-                    "(ship)", "(shipwreck)", "(galleon)", "(frigate)", "(sloop)", "(schooner)",
-                    "HMS ", "USS ", "Spanish ship ", "French ship ", "SS ", "RMS ", "SV ",
-                    "Nuestra Señora", "San José"
-                ]
-            )
-            or any(
-                w in full_text
-                for w in [
-                    "shipwreck", "treasure fleet", "grounded on a reef", "struck a reef and sank",
-                    "foundered in a hurricane", "lost with all hands"
-                ]
-            )
-        )
-        if not is_maritime_casualty:
+        # Scan full trimmed body (not truncated at 2000 chars!) so long infoboxes never hide body text
+        search_text = f"{title} {cats_str} {body[:50000]}"
+        has_casualty_text = bool(self.CASUALTY_TEXT_RE.search(search_text))
+        if not (has_casualty_cat or has_casualty_text):
             return None
 
-        # 4. Must match Caribbean / Western Atlantic regional keywords or have valid coords
-        lat, lon = self.extract_coordinates(extract)
-        has_regional_keyword = any(k in full_text for k in self.REGIONAL_KEYWORDS)
+        # Reject active / scrapped-only vessels unless a real shipwreck category or loss fate exists
+        if has_ship_infobox and not has_casualty_cat:
+            status_m = self.SHIP_STATUS_LINE_RE.search(body[:6000])
+            fate_m = self.SHIP_FATE_LINE_RE.search(body[:6000])
+            status_val = status_m.group(1) if status_m else ""
+            fate_val = fate_m.group(1) if fate_m else ""
+            fate_has_casualty = bool(self.CASUALTY_TEXT_RE.search(fate_val))
+            if (
+                (status_val and self.ACTIVE_OR_SCRAPPED_RE.search(status_val) and not fate_has_casualty)
+                or (fate_val and self.ACTIVE_OR_SCRAPPED_RE.search(fate_val) and not fate_has_casualty)
+            ):
+                return None
+
+        # 4. Regional Caribbean / Gulf / Florida Straits / Bahamas / Bermuda filter
+        lat, lon = self.extract_coordinates(body)
+        has_regional_keyword = bool(self.REGIONAL_PATTERN.search(search_text))
 
         if lat is not None and lon is not None:
-            if not (self.min_lat <= lat <= self.max_lat and self.min_lon <= lon <= self.max_lon):
-                return None  # Coordinates outside target Caribbean basin
+            if not self._in_bounds(lat, lon):
+                return None  # Coordinates outside target Caribbean / Western Atlantic basin
         elif not has_regional_keyword:
             return None  # No valid coords and no regional keyword
 
-        # 5. Extract and parse parameters
-        year = self.extract_year(title, extract, categories)
-        archetype, rig, masts = self.classify_vessel_archetype(title, extract)
-        fate, is_censored = self.classify_fate_and_survivorship(extract, categories)
-        tonnage, depth = self.extract_tonnage_and_depth(extract)
-        exposure = self.classify_taphonomic_exposure(depth, extract, lat, lon)
+        # 5. Extract and parse structured parameters across full body
+        year = self.extract_year(title, body, categories)
+        archetype, rig, masts = self.classify_vessel_archetype(title, body)
+        fate, is_censored = self.classify_fate_and_survivorship(body, categories)
+        tonnage, depth = self.extract_tonnage_and_depth(body)
+        armament_guns = self.extract_armament_guns(body)
+        exposure = self.classify_taphonomic_exposure(depth, body, lat, lon)
 
         # Nationality detection
+        search_lower = search_text[:10000].lower()
         nationality = None
-        if any(w in full_text for w in ["spanish", "spain", "armada", "carrera de indias"]):
+        if any(w in search_lower for w in ["spanish", "spain", "armada", "carrera de indias"]):
             nationality = "Spanish"
-        elif any(w in full_text for w in ["british", "royal navy", "england", "hms "]):
+        elif any(w in search_lower for w in ["british", "royal navy", "england", "hms "]):
             nationality = "British"
-        elif any(w in full_text for w in ["french", "france"]):
+        elif any(w in search_lower for w in ["french", "france"]):
             nationality = "French"
-        elif any(w in full_text for w in ["dutch", "netherlands", "voc"]):
+        elif any(w in search_lower for w in ["dutch", "netherlands", "voc"]):
             nationality = "Dutch"
-        elif any(w in full_text for w in ["american", "united states", "uss "]):
+        elif any(w in search_lower for w in ["american", "united states", "uss "]):
             nationality = "American"
 
         wiki_title_slug = urllib.parse.quote(title.replace(" ", "_"))
@@ -463,15 +678,15 @@ class WikiMaritimeExtractor:
             mast_count=masts,
             lat=lat,
             lon=lon,
-            water_depth_m=round(depth, 1) if depth else None,
+            water_depth_m=round(depth, 1) if depth is not None else None,
             casualty_fate=fate,
             is_censored_survival=is_censored,
             taphonomic_exposure=exposure,
             tonnage=tonnage,
-            armament_guns=None,
+            armament_guns=armament_guns,
             nationality=nationality,
-            extract_snippet=extract[:300].strip(),
-            categories=categories[:8],
+            extract_snippet=body[:300].strip(),
+            categories=categories[:10],
             source_title=title,
             wiki_url=wiki_url,
             dump_source=dump_source,
@@ -479,13 +694,13 @@ class WikiMaritimeExtractor:
             dump_year=dump_year,
             archive_line=line_idx,
             local_path=local_path,
-            full_text=article.get("full_text", extract),
+            full_text=raw_full,
         )
 
     def stream_extract(
         self,
         dump_path: Path,
-        max_candidates: int = 500,
+        max_candidates: Optional[int] = None,
         scan_limit: Optional[int] = None,
         dump_source: str = "enwiki-2026-06-01",
         dump_year: int = 2026,
@@ -493,8 +708,9 @@ class WikiMaritimeExtractor:
         """Stream compressed MediaWiki XML or JSON Lines archive and extract candidate records."""
         candidates: List[ExtractedWreckCandidate] = []
         titles_seen: Set[str] = set()
+        limit = max_candidates if (max_candidates and max_candidates > 0) else None
 
-        logger.info(f"Streaming archive from {dump_path} (scan_limit={scan_limit}, max_candidates={max_candidates})")
+        logger.info(f"Streaming archive from {dump_path} (scan_limit={scan_limit}, max_candidates={limit or 'unlimited'})")
 
         is_xml = dump_path.name.endswith(".xml.bz2") or dump_path.name.endswith(".xml")
 
@@ -502,7 +718,7 @@ class WikiMaritimeExtractor:
             articles_scanned = 0
             pages_scanned = 0
             with bz2.open(dump_path, "rb") as f:
-                for event, elem in ET.iterparse(f, events=("end",)):
+                for _event, elem in ET.iterparse(f, events=("end",)):
                     if elem.tag.endswith("page"):
                         pages_scanned += 1
                         ns = elem.findtext("{*}ns")
@@ -515,7 +731,7 @@ class WikiMaritimeExtractor:
 
                             data = {
                                 "title": title,
-                                "extract": text[:15000],
+                                "extract": text,
                                 "categories": cats,
                                 "full_text": text,
                             }
@@ -529,11 +745,10 @@ class WikiMaritimeExtractor:
                             if cand and cand.title not in titles_seen:
                                 titles_seen.add(cand.title)
                                 candidates.append(cand)
-                                logger.info(f"[{dump_path.name}] Extracted: {cand.title} ({cand.year}) - {cand.macro_archetype.value} - {cand.taphonomic_exposure.value}")
-                                if len(candidates) >= max_candidates:
+                                if limit and len(candidates) >= limit:
                                     elem.clear()
                                     break
-                            if articles_scanned % 50000 == 0:
+                            if articles_scanned % 100000 == 0:
                                 logger.info(f"[{dump_path.name}] Scanned {articles_scanned} articles ({len(candidates)} candidates found)")
                             if scan_limit and articles_scanned >= scan_limit:
                                 elem.clear()
@@ -556,12 +771,12 @@ class WikiMaritimeExtractor:
                         if cand and cand.title not in titles_seen:
                             titles_seen.add(cand.title)
                             candidates.append(cand)
-                            if len(candidates) >= max_candidates:
+                            if limit and len(candidates) >= limit:
                                 break
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
 
-        logger.info(f"Extraction complete. Found {len(candidates)} candidate maritime records.")
+        logger.info(f"Extraction complete for {dump_path.name}. Found {len(candidates)} candidate maritime records.")
         return candidates
 
     @staticmethod
@@ -639,6 +854,7 @@ class WikiMaritimeExtractor:
                 "is_censored_survival": c.is_censored_survival,
                 "taphonomic_exposure": c.taphonomic_exposure.value,
                 "tonnage": c.tonnage,
+                "armament_guns": c.armament_guns,
                 "nationality": c.nationality,
                 "categories": c.categories,
                 "extract_snippet": c.extract_snippet,
@@ -650,13 +866,14 @@ class WikiMaritimeExtractor:
     def stream_extract_multiprocess(
         self,
         dump_paths: List[Path],
-        max_candidates: int = 500,
+        max_candidates: Optional[int] = None,
         scan_limit: Optional[int] = None,
-        max_workers: int = 16,
+        max_workers: int = 19,
     ) -> List[ExtractedWreckCandidate]:
         """Stream multiple compressed XML chunks concurrently using ProcessPoolExecutor."""
+        limit = max_candidates if (max_candidates and max_candidates > 0) else None
         tasks = [
-            (str(p), max_candidates, scan_limit, "enwiki-2026-06-01", 2026)
+            (str(p), limit, scan_limit, "enwiki-2026-06-01", 2026)
             for p in dump_paths
         ]
 
@@ -708,6 +925,9 @@ class WikiMaritimeExtractor:
             f"Total Documented Records: **{len(candidates)}**  ",
             f"Right-Censored Near-Miss Survivors / Beachings: **{censored_count}**  ",
             f"Wrecks with Confirmed Coordinates: **{sum(1 for c in candidates if c.lat is not None)}**  ",
+            f"Records with Extracted Water Depth: **{sum(1 for c in candidates if c.water_depth_m is not None)}**  ",
+            f"Records with Extracted Tonnage: **{sum(1 for c in candidates if c.tonnage is not None)}**  ",
+            f"Records with Extracted Armament Guns: **{sum(1 for c in candidates if c.armament_guns is not None)}**  ",
             "",
             "## 1. Macro-Archetype Distribution",
             "| Macro-Archetype | Count | Percentage |",
@@ -762,7 +982,7 @@ def _extract_chunk_worker(args_tuple: Tuple[str, Optional[int], Optional[int], s
     extractor = WikiMaritimeExtractor()
     cands = extractor.stream_extract(
         Path(dump_path_str),
-        max_candidates=max_candidates or 500,
+        max_candidates=max_candidates,
         scan_limit=scan_limit,
         dump_source=dump_source,
         dump_year=dump_year,
@@ -782,9 +1002,14 @@ if __name__ == "__main__":
     parser.add_argument("--output_jsonl", default=None, help="Explicit path for output JSONL")
     parser.add_argument("--output_geojson", default=None, help="Explicit path for output GeoJSON")
     parser.add_argument("--summary_md", default=None, help="Explicit path for summary markdown")
-    parser.add_argument("--limit", type=int, default=500, help="Maximum candidates to extract")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Maximum candidates per chunk (0 = unlimited)",
+    )
     parser.add_argument("--scan_limit", type=int, default=None, help="Scan line/page ceiling per chunk for testing")
-    parser.add_argument("--workers", type=int, default=16, help="Parallel worker processes for multi-chunk extraction")
+    parser.add_argument("--workers", type=int, default=19, help="Parallel worker processes for multi-chunk extraction")
     args = parser.parse_args()
 
     extractor = WikiMaritimeExtractor()

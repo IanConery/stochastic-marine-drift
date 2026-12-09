@@ -1,22 +1,15 @@
 """Dynamic foundering survival classifier with Hierarchical Bayesian partial pooling."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 import joblib
 from lifelines import CoxPHFitter
 import numpy as np
 import pandas as pd
 
-from src.profiles.presets import (
-    BERMUDA_SLOOP_1710,
-    DUTCH_FLUYT_1680,
-    HISTORICAL_FRIGATE_1750,
-    MODERN_CONTAINER_2015,
-    SPANISH_GALLEON_1620,
-)
-from src.profiles.vessel_class import MacroArchetype, VesselProfile
+from src.profiles.vessel_class import MacroArchetype
 
 
 @dataclass
@@ -199,22 +192,24 @@ class SyntheticCohortGenerator:
             wave_steepness = (2.0 * math.pi * hs_mean) / (9.80665 * (tp_mean**2))
             wind_speed = hs_mean * float(rng.uniform(3.0, 4.5))
 
-            # Duration before event or storm subsidence (3 to 48 hours)
-            duration = float(rng.uniform(3.0, 48.0))
+            # Storm stress intensity proxy (independent of target duration_hours to prevent leakage)
+            cumulative_stress = (hs_mean * 2.5 + wave_steepness * 300.0 + (wind_speed * 0.8))
 
-            # Cumulative hull stress integral
-            cumulative_stress = (hs_mean * 0.4 + wave_steepness * 50.0 + (wind_speed / 10.0)) * duration
-
-            # Physical foundering threshold
-            # High wave steepness and low freeboard dramatically increase foundering probability
-            hazard_score = (
-                (hs_mean / 6.0) ** 2
-                + (wave_steepness / 0.04) ** 1.5
-                + (draft / (freeboard + 0.1)) * 0.2
+            # Physical foundering hazard rate per hour:
+            # High wave steepness, high wave height, and low freeboard increase hazard rate
+            log_risk = (
+                0.35 * (hs_mean - 5.0)
+                + 18.0 * (wave_steepness - 0.04)
+                + 0.04 * (wind_speed - 18.0)
+                - 0.30 * (freeboard - 2.5)
             )
-            # Probability of foundering under these conditions
-            prob_founder = 1.0 / (1.0 + math.exp(-1.5 * (hazard_score - 2.2)))
-            event = 1 if rng.random() < prob_founder else 0
+            hazard_rate_per_hr = 0.04 * math.exp(float(np.clip(log_risk, -3.5, 3.5)))
+
+            # Sample latent time-to-foundering (exponential) vs storm subsidence censoring horizon
+            t_founder = float(rng.exponential(scale=1.0 / max(1e-4, hazard_rate_per_hr)))
+            censor_horizon = float(rng.uniform(12.0, 48.0))
+            event = 1 if t_founder <= censor_horizon else 0
+            duration = float(np.clip(min(t_founder, censor_horizon), 0.5, 48.0))
 
             records.append({
                 "vessel_name": f"vessel_{i:03d}_{subtype}",
@@ -244,6 +239,7 @@ class DynamicFounderingModel:
         self.cph = CoxPHFitter(penalizer=0.01)
         self.partial_pooler = BayesianPartialPooler(shrinkage_kappa=shrinkage_kappa)
         self.is_fitted = False
+        self.baseline_hazard_rate_per_hr = 0.02
         self.covariate_cols = [
             "hs_mean_m",
             "wave_steepness",
@@ -270,6 +266,17 @@ class DynamicFounderingModel:
             show_progress=False,
         )
 
+        # Estimate empirical average baseline hazard rate (events per vessel-hour)
+        total_dur = max(1.0, float(train_df["duration_hours"].sum()))
+        total_events = max(1.0, float(train_df["event_observed"].sum()))
+        bh = self.cph.baseline_cumulative_hazard_
+        if bh is not None and len(bh) >= 2 and float(bh.index[-1]) > 0.0:
+            self.baseline_hazard_rate_per_hr = max(
+                1e-4, float(bh.iloc[-1, 0]) / float(bh.index[-1])
+            )
+        else:
+            self.baseline_hazard_rate_per_hr = max(1e-4, total_events / total_dur)
+
         self.is_fitted = True
         return self
 
@@ -291,7 +298,7 @@ class DynamicFounderingModel:
             tp_s: Current peak wave period in seconds.
             wind_speed_ms: Current wind speed in m/s.
             freeboard_m: Current vessel reserve buoyancy freeboard in meters.
-            cumulative_stress: Running integral of environmental storm fatigue.
+            cumulative_stress: Storm stress intensity or running fatigue proxy.
             vessel_subtype: Vessel designation string (e.g. 'spanish_galleon', 'urca').
             macro_archetype: Macro-archetype designation.
             dt_seconds: Simulation step duration in seconds.
@@ -305,19 +312,16 @@ class DynamicFounderingModel:
         tp_safe = max(2.0, tp_s)
         wave_steepness = (2.0 * math.pi * max(0.0, hs_m)) / (9.80665 * (tp_safe**2))
 
-        # Base log hazard ratio: beta^T * X
-        cov_values = np.array([
-            hs_m,
-            wave_steepness,
-            wind_speed_ms,
-            freeboard_m,
-            cumulative_stress,
-        ])
-        coefs = self.cph.params_.values
-        log_hr = float(np.dot(coefs, cov_values))
-
-        # Baseline hazard rate per hour (approximate mean baseline from fitted cohort)
-        lambda_0 = 0.005  # baseline rate ~ 0.5% per hour under calm conditions
+        # Use lifelines' centered partial hazard exp(beta^T (X - X_mean))
+        sample_df = pd.DataFrame([{
+            "hs_mean_m": hs_m,
+            "wave_steepness": wave_steepness,
+            "wind_speed_mean_ms": wind_speed_ms,
+            "freeboard_m": freeboard_m,
+            "cumulative_stress": cumulative_stress,
+        }])
+        partial_hazard = float(self.cph.predict_partial_hazard(sample_df).iloc[0])
+        partial_hazard = float(np.clip(partial_hazard, math.exp(-5.0), math.exp(5.0)))
 
         # Apply Hierarchical Bayesian partial pooling multiplier for this vessel subtype
         arch_multiplier = self.partial_pooler.get_hazard_multiplier(
@@ -325,7 +329,7 @@ class DynamicFounderingModel:
         )
 
         # Total continuous hazard rate per hour
-        hazard_rate_per_hour = lambda_0 * math.exp(np.clip(log_hr, -5.0, 5.0)) * arch_multiplier
+        hazard_rate_per_hour = self.baseline_hazard_rate_per_hr * partial_hazard * arch_multiplier
 
         # Step probability: P = 1 - exp(-lambda * dt_hours)
         dt_hours = dt_seconds / 3600.0

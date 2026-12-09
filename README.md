@@ -1,8 +1,8 @@
 # Stochastic Marine Drift (SMD)
 
-A bi-directional, ensemble-based fluid dynamics and machine learning framework for reconstructing historical maritime drift trajectories and predicting shipwreck resting locations in the Caribbean Basin.
+A bi-directional fluid dynamics and machine learning framework for reconstructing historical maritime drift trajectories and constraining shipwreck search areas in the Caribbean Basin and Western Atlantic.
 
-The framework couples forward Monte Carlo Lagrangian particle tracking with reverse-time trajectory reconstruction. Environmental forcing mechanisms—including atmospheric wind shear, surface currents, Stokes wave drift, episodic tropical cyclones, and deep-water currents—are decoupled into independent stochastic modules. This architecture addresses spatial-temporal scale differences, mitigates reverse-time numerical diffusion, and yields calibrated 2D seafloor probability density maps and 3D descent scatter footprints.
+The framework couples forward Monte Carlo Lagrangian particle tracking with reverse-time trajectory reconstruction and residual machine learning. Environmental forcing mechanisms—atmospheric wind shear, surface currents, Stokes wave drift, tropical cyclones, and deep-water currents—are decoupled into independent numerical solvers. Combining forward ensembles from a Last Known Position (LKP) with reverse backtracking from independent downstream evidence produces calibrated 2D seafloor probability density maps and 3D descent scatter footprints.
 
 <p align="center">
   <img src="docs/assets/herman_moll_1732_caribbean.jpg" alt="Herman Moll 1732 Map of the West Indies, Trade Winds, and Galleon Routes" width="100%"/>
@@ -12,45 +12,41 @@ The framework couples forward Monte Carlo Lagrangian particle tracking with reve
 
 ---
 
-## Geographic Generalization & Global Adaptability
+## Geographic Scope & Generalization
 
-Although calibrated on the Caribbean Basin and Straits of Florida, the mathematical and physical architecture of Stochastic Marine Drift is **geographically agnostic**.
+Although calibrated on the Caribbean Basin, Gulf of Mexico, and Straits of Florida, the physical and statistical formulations are basin-independent.
 
-### Basin-Independent Physics
-The governing hydrodynamics—decoupled Lagrangian leeway drift, Stokes wave mass transport, surface Ekman boundary layer deflection, 3D hydrodynamic column descent, and GEBCO digital elevation grounding constraints—are universal fluid mechanics formulations. They operate identically across any marine basin globally, including the Mediterranean Sea, the English Channel, the North Sea, the Baltic, the Indian Ocean, or the Pacific rim.
+### Governing Hydrodynamics
+Lagrangian leeway drift, Stokes wave mass transport, surface Ekman deflection, 3D water-column descent, and bathymetric grounding constraints rely on general fluid-mechanics equations and can be applied to other basins by substituting regional inputs:
+* **Bathymetry**: Replace the ETOPO1/GEBCO regional elevation raster.
+* **Oceanographic & Atmospheric Forcing**: Supply regional current, wind, and storm track datasets (e.g., Copernicus CMEMS, ERA5, HYCOM, or IBTrACS sub-basins).
+* **Maritime Routes**: Provide regional port, roadstead, and corridor definitions in GeoJSON for the Convoy Graph Attention Network.
+* **Survival & Residual Models**: Retrain the Cox Proportional Hazards survival model and drift residual models on regional casualty and drifter observations.
 
-### Rationale for the Caribbean as Foundational Testbed
-The Caribbean Basin was selected as the framework's primary calibration environment due to three research characteristics:
-1. **Exceptional Archival Density**: Over 350 years of concentrated, continuous convoy transit under the Spanish *Carrera de Indias* (Tierra Firme and Nueva España fleets), British Royal Navy, French, and Dutch maritime enterprises. The resulting archival survival rate (Archivo General de Indias, British Admiralty court-martial minutes, Lloyd's registers) provides an empirical ground-truth record unmatched in the Western Hemisphere.
-2. **Dense Paleoclimatological Reanalyses**: The region possesses the highest concentration of recorded historical tropical cyclone trajectories (NOAA IBTrACS database, 1851--present, with paleotempestological extensions to 1500) and annually resolved geochemical coral proxy records (NOAA NCEI Paleoclimatology).
-3. **Complete Bathymetric Spectrum**: Within a single compact operational theater, water depths range from $2\text{--}8\text{ m}$ shallow barrier reefs (e.g., Looe Key, Marquesas Keys, Quicksands) to $4,600\text{ m}$ abyssal plains (e.g., Crooked Island passage, Puerto Rico Trench), verifying both shallow reef collision filters and deep-water hydrodynamic glide descent physics.
-
-### Adapting to Other Global Regions
-Deploying SMD to a different maritime region requires only substituting regional environmental inputs:
-* **Bathymetry**: Ingest the local GEBCO or regional hydrographic raster tile for local depth constraints.
-* **Atmospheric & Oceanographic Forcing**: Provide regional Copernicus CMEMS hydrodynamic currents, ERA5 atmospheric grids, or localized numerical models (e.g., HYCOM or ROMS).
-* **Maritime Routes**: Define regional historical choke points, roadsteads, and transit corridors in GeoJSON for the Convoy Graph Neural Network.
-* **Survival Model Retraining**: Retrain the Cox Proportional Hazards baseline on regional historical loss and gale records.
+### Calibration Basin Characteristics
+The Caribbean and Western Atlantic provide three useful properties for historical calibration:
+1. **Archival Record Density**: Over 350 years of documented convoy traffic (*Carrera de Indias*, Royal Navy, French, and Dutch shipping) recorded in the Archivo General de Indias, Admiralty court-martial records, and Lloyd's registers, complemented by NOAA hydrographic charts.
+2. **Cyclone Climatology**: Continuous North Atlantic best-track tropical cyclone records in NOAA IBTrACS v04r01 spanning 1851–2026.
+3. **Bathymetric Range**: Depths within the study box ($9^\circ\text{N}\text{–}35^\circ\text{N}$, $-98^\circ\text{W}\text{–}-55^\circ\text{W}$) span shallow coral reefs ($2\text{–}10\text{ m}$ in the Florida Keys and Dry Tortugas) to abyssal plains ($>4,600\text{ m}$ in the Crooked Island Passage and Puerto Rico Trench), exercising both shallow grounding filters and deep water-column descent physics.
 
 ---
 
-## Theoretical Foundations
+## Methodology
 
-Maritime search and salvage operations typically rely on forward leeway drift equations that assume known abandonment coordinates and timestamps. Historical maritime losses, particularly during the 17th through 19th centuries, lack these boundary conditions. Archival accounts rely on dead reckoning, imprecise chronologies, and qualitative storm notes.
+Historical maritime losses from the 17th through 20th centuries rarely have precise abandonment coordinates or timestamps; archival sources depend on dead reckoning, fragmentary logbooks, and qualitative weather descriptions. SMD addresses these boundary-condition limits through four mechanisms:
 
-SMD addresses these constraints through three structural methodologies:
-
-1. **Decoupled Stochastic Forcing**: Environmental forces operate across distinct spatial and temporal scales. Windage carries high-frequency stochastic turbulence; ocean currents exhibit mesoscale stability; wave-induced Stokes drift provides independent mass transport; and extreme hurricane events impose highly non-linear cyclonic perturbations. Isolating these forces into dedicated numerical solvers prevents scale error propagation.
-2. **Bi-Directional Optimization Loop**: Backtracking documented, discovered shipwrecks from seafloor coordinates calculates their Surface Point of Sink (SPS). Intersecting computed SPS coordinates with historical climate reanalyses extracts empirical environmental stress profiles (wave steepness, continuous wind shear, and storm duration) at the moment of loss. These synthesized profiles serve as supervised training labels for survival models that govern forward simulations.
-3. **Continuous Adjoint Dynamics & Bayesian Bounds**: Standard reverse-time particle integration suffers from exponential numerical diffusion. SMD constrains the reverse search cone by combining Physics-Informed Neural Ordinary Differential Equations (PINN-ODEs) with empirical naval performance limits (maximum hull speed, leeway divergence angles, and sailing corridors).
+1. **Decoupled Stochastic Forcing**: Windage (high-frequency turbulence), ocean currents (mesoscale flow), Stokes wave drift, and Holland parametric cyclone vortices are integrated as separate forcing modules with independent uncertainty parameters.
+2. **Bi-Directional Spatial Closure**: Forward Monte Carlo drift seeded from archival LKP epistemic priors is intersected via 2D Gaussian KDE ($P_{\text{joint}} \propto P_{\text{fwd}} \cdot P_{\text{bwd}}^{\gamma}$) with reverse Lagrangian backtracking from independent downstream evidence (floating debris recoveries, survivor sightings, or wreckage reports). Reverse backtracking from discovered seafloor wrecks also reconstructs the Surface Point of Sink (SPS) to sample environmental forcing at loss time for survival training.
+3. **Continuous Physics-Informed Dynamics**: A PyTorch RK4 Physics-Informed Neural ODE (`PhysicsInformedNeuralODE`) regularizes continuous reverse trajectories with horizontal fluid continuity ($\nabla \cdot \vec{V} \approx 0$) and vessel maximum-speed bounds to constrain reverse-time numerical diffusion.
+4. **Hybrid Physics-Guided Residual Learning**: Causal physics drift baselines and ETOPO1 bathymetric elevations are paired with regularized regression (`Ridge`, `LASSO`, `Huber`) and tree ensembles (`RandomForest`, `HistGradientBoosting`) trained strictly out-of-sample (`GroupKFold` by buoy ID or stratified holdout) to correct systematic sub-grid and unmodeled forcing residuals.
 
 ---
 
 ## Subsystem Architecture
 
-```
+```text
                        Last Known Position & Time
-                    (Seeded via LLM Epistemic Priors)
+                     (Seeded via Epistemic Priors)
                                    |
          +-------------------------+-------------------------+
          |                         |                         |
@@ -83,39 +79,73 @@ SMD addresses these constraints through three structural methodologies:
                       +-------------------------+      (Ballast Mound vs. Scatter)
 ```
 
-### Core Subsystems
+### Core Components
 
-* **Forward Drift Simulator (`src/models/forward_drift.py`)**: Executes ensemble Monte Carlo particle integration using parameterized leeway coefficients, Stokes drift vectors, and stochastic turbulence. Incorporates a discrete crew behavioral state machine (`HEAVED_TO`, `DERELICT_DEAD_DRIFT`, `GROUNDED`, `FOUNDERED`).
-* **Physics-Informed Reverse Backtracker (`src/models/neural_ode.py`, `src/models/backtrack.py`)**: Reverses time steps from known seafloor coordinates to compute the Surface Point of Sink. Constrains reverse velocity vectors via Neural ODE adjoint sensitivity and hydrodynamic boundary limits.
-* **Dynamic Foundering Model (`src/models/foundering.py`)**: Uses a Random Survival Forest trained on backtracked historical wrecks to evaluate continuous hull fatigue integrals against cumulative wave stress ($H_s, T_p$), replacing arbitrary fixed time-to-sink heuristics.
-* **Archival NLP Agent & Quality Judge (`src/agents/parser.py`, `src/agents/judge.py`, `src/agents/epistemic.py`)**: Unified language pipeline powered by `Qwen 3.8` (generative reasoning across historical logbooks and DoRA Pydantic parameter extraction) paired with `jaredpalmer/kev-0.8b` (non-autoregressive System-One discriminative head for sub-30ms hallucination detection and credibility tier scoring, requiring only ~1.6 GB VRAM in FP16 / ~600 MB in 4-bit).
-* **Colonial Convoy Breakdown Network (`src/models/convoy_gnn.py`, `src/modules/roadstead_network.py`)**: Spatio-Temporal Graph Neural Network representing historical Caribbean shipping routes. Expanded with submerged colonial ports (*Port Royal*, *Nombre de Dios*) and hurricane roadsteads (*Dry Tortugas*, *Isle of Pines*, *Roatán*, *Virgin Gorda*, *Sint Eustatius*), the 21-node, 25-corridor topology predicts fleet detachment probabilities, emergency refuge diversions, and straggler drift vectors when storm anomalies cross convoy paths.
-* **Bathymetric Grounding Filter (`src/modules/collision.py`)**: Evaluates instantaneous particle depth against high-resolution GEBCO elevation rasters, halting drift upon shallow reef or sandbar contact.
-* **Debris Field Dispersion Model (`src/models/debris_field.py`)**: Generates dual-component bivariate Gaussian scatter footprints, separating high-density primary ballast mounds from lighter down-current debris trails.
-* **Post-Depositional Storm Dispersal Model (`src/models/post_depositional.py`)**: Simulates centuries of subsequent tropical cyclone wave action from loss date to present, modeling Airy bottom orbital velocity, Shields bedload saltation of silver/gold cargo, and exporting dual-layer GeoJSON (initial touchdown vs. migrated scatter).
-* **Historical Benchmark Validation Suite (`src/models/validation.py`)**: End-to-end evaluation pipeline calculating containment rates ($P_{contain}$), Search Area Reduction (SAR %), and centroid localization errors against confirmed archaeological sites.
-* **Archival Corpus Extractor (`src/modules/wiki_extractor.py`)**: High-throughput streaming parser ingesting raw MediaWiki XML dumps across 19 parallel CPU processes. Harvested 4,110 Caribbean maritime casualty records (including 363 spatial wrecks and 27 right-censored near-miss casualties for Abraham Wald survivorship bias mitigation) categorized across three taphonomic exposure regimes (`sheltered_deep`, `sheltered_topographic`, `exposed_high_energy`) with stratified 75/25 holdout partitioning.
-* **Supervised Retraining Pipeline (`src/models/retrain_pipeline.py`)**: Automates end-to-end model retraining and holdout evaluation across the 4,110 casualty corpus, achieving Harrell's $C$-index of 0.9086, Brier score of 0.2815, and 97.5% SAR area reduction on the 1,026-vessel holdout cohort.
-* **Cartographic & Visualization Suite (`src/visualization/`)**: Generates standalone interactive Leaflet maps, 3D water column hydrodynamic descent trajectories, and dynamic hull fatigue diagnostic curves.
-* **Operational Mission Planner & Search Allocator (`src/models/search_planning.py`)**: Computes formal IAMSAR Probability of Success ($POS = POC \times POD$), generating optimal parallel creeping-line survey tracklines budgeted against ship speed and sensor swath.
-* **Sediment Burial & Sensor Attenuation (`src/modules/sediment.py`)**: Simulates multi-century post-depositional sediment overburden accumulation ($\Delta z_{\text{burial}}$) and magnetic dipole signal decay ($B \propto 1/r^3$).
-* **Marine Chartplotter Export Suite (`src/utils/exporters.py`)**: Exports containment contours and survey tracklines directly to KML/KMZ (Google Earth) and GPX (marine navigation plotters).
+* **Forward Drift Simulator (`src/models/forward_drift.py`)**: Ensemble Monte Carlo Lagrangian tracker with vessel-archetype leeway coefficients, Ekman/Stokes transport, fetch-limited cyclonic wave scaling, stochastic jibe switching, and a discrete crew state machine (`SAILING_DAMAGED`, `HEAVED_TO`, `JETTISONING_CARGO`, `DERELICT_DEAD_DRIFT`, `GROUNDED_ON_REEF`, `FOUNDERED`).
+* **Bi-Directional Search & Spatial Closure (`src/models/bidirectional_search.py`, `src/models/backtrack.py`, `src/models/neural_ode.py`)**: Couples forward drift from archival LKP with reverse backtracking from independent downstream observations and a continuous PyTorch RK4 PINN-ODE continuity check. Evaluates 50%, 80%, and 95% seafloor search contours over NOAA ETOPO1 bathymetry and NOAA IBTrACS cyclone tracks.
+* **Hybrid Residual ML, Clustering & Time-Series (`src/models/hybrid_pipeline.py`, `src/models/classifiers.py`)**: Haversine `DBSCAN` shipwreck corridor clustering, `StandardScaler → PCA → k-means` physical regime discovery, IBTrACS monthly `ARMA`/`SARIMA` cyclone forecasting, `GroupKFold` drift residual regression (`Ridge`, `LASSO`, `Huber`, `RandomForest`, `HistGradientBoosting`), Top-3 physics scenario weighting (`KNN`, `LogisticRegression`, `DecisionTree`, `RandomForest`, `HistGradientBoosting`), sounded-depth residual regression, pre-loss historical casualty-fate classification, and NOAA S-57 navigation hazard classification.
+* **Dynamic Foundering Survival Model (`src/models/foundering.py`)**: Cox Proportional Hazards survival model (`lifelines.CoxPHFitter`) with Hierarchical Bayesian partial pooling across vessel macro-archetypes, evaluating hull failure hazard from wave height, wave period, and wind stress.
+* **Colonial Convoy Breakdown Network (`src/models/convoy_gnn.py`, `src/modules/roadstead_network.py`)**: Two-layer Graph Attention Network (`GATConv`) over historical Caribbean shipping corridors (21 ports/roadsteads/choke points, 25 routes), trained on pre-2010 IBTrACS storm crossings and empirical corridor wreck density and evaluated out-of-sample on post-2010 storms.
+* **Archival Extraction & Epistemic Priors (`src/agents/parser.py`, `src/agents/judge.py`, `src/agents/epistemic.py`)**: OpenAI-compatible LLM extraction interface with a discriminative credibility/grounding judge (`Kev`/`Jev` protocol), deterministic heuristic fallback, and provenance-tier spatial/temporal prior calibration.
+* **Environmental Data Loaders & Multi-Source Catalog (`src/modules/data_loaders.py`, `src/modules/multi_source.py`, `src/modules/wiki_extractor.py`)**: NetCDF bathymetry and IBTrACS best-track loaders with 3D unit-sphere KDTree batch enrichment, Wikipedia XML archive streaming extraction, and five-source shipwreck filtering, coordinate backfill, and spatial/name deduplication.
+* **Bathymetric Grounding, Debris Fields & Post-Depositional Dispersal (`src/modules/collision.py`, `src/models/debris_field.py`, `src/models/post_depositional.py`)**: Bilinear bathymetric keel-clearance checking with wave-trough plunge, dual-component Muckelroy ballast/scatter ellipses, and multi-century storm wave orbital velocity and Shields bedload saltation modeling.
+* **Historical Benchmark Suite & Retraining Pipeline (`src/models/validation.py`, `src/models/retrain_pipeline.py`)**: Blind evaluation across 10 documented Caribbean/Western Atlantic losses (1622–2015), search projections for 3 undiscovered wrecks, and supervised retraining of the Cox survival model and Convoy GAT on the cleaned historical vessel cohort.
 
 ---
 
-## Environmental Data Ingestion
+## Observational Datasets
 
-The framework ingests publicly available reanalysis and observational datasets:
+Local datasets are cached under `data/raw/` and `data/processed/` (excluded from version control) and generated via the scripts in `scripts/`:
 
-| Data Layer | Source | Spatial / Temporal Resolution | Model Parameter |
+| Dataset | Source | Coverage | Primary Usage |
 | :--- | :--- | :--- | :--- |
-| Atmospheric Forcing | ECMWF ERA5 Reanalysis | 0.25 deg / Hourly | $U_{10}, V_{10}$, Surface Pressure |
-| Surface Waves & Stokes Drift | ECMWF ERA5 / WaveWatch III | 0.5 deg / Hourly | $H_s, T_p, \vec{U}_{Stokes}$ |
-| Ocean Hydrodynamics | Copernicus Marine Service (CMEMS) | 0.083 deg / Multi-Depth Hourly | Horizontal Currents ($\vec{V}$), Salinity |
-| Digital Elevation Model | GEBCO 2023 Grid | 15 arc-second | Bathymetric Depth ($Z_{bathymetry}$) |
-| Tropical Cyclones | NOAA IBTrACS Database | Point / 3-Hourly | Storm Tracks, $V_{max}$, Central Pressure |
-| Paleoclimate Adjustment | NOAA NCEI Coral Geochemical Proxies | Annually Resolved | Sea Surface Temperature Offset ($-2^\circ\text{C}$) |
-| Archival Loss Ground Truth | Wrecksite.eu / NOAA Ocean Explorer | Text / Tabular | Reference Coordinates, Loss Accounts |
+| **Multi-Source Shipwreck Catalog** | NOAA ENC Direct, NOAA AWOIS, OpenStreetMap, Wikipedia (LLM-cleaned), Wikidata | 5,641 deduplicated marine wrecks ($9^\circ\text{N}\text{–}35^\circ\text{N}$, $-98^\circ\text{W}\text{–}-55^\circ\text{W}$); 1,060 multi-source corroborated; 1,102 directly sounded | Spatial corridor DBSCAN, PCA/k-means regimes, bathymetry depth residual ML, NOAA S-57 hazard classification, GNN corridor density |
+| **Historical Vessel Cohort** | Wikimedia dump + Qwen 3.6 27B two-pass extraction + Wikidata/AWOIS/OSM backfill | 784 vessels (229 geocoded, 125 right-censored near-misses) | Conditional casualty analysis, Cox survival retraining, pre-loss casualty-fate classification |
+| **Bathymetry Grid** | NOAA CoastWatch ERDDAP ETOPO1 (`caribbean_etopo1.nc`) | 1 arc-minute ($1,681 \times 2,701$), $8^\circ\text{N}\text{–}36^\circ\text{N}$, $-99^\circ\text{W}\text{–}-54^\circ\text{W}$ | Reef grounding checks, 3D descent depth, seafloor slope and distance-to-coast covariates |
+| **Tropical Cyclones** | NOAA NCEI IBTrACS v04r01 (`ibtracs.NA.list.v04r01.csv`) | 76,457 Caribbean/W-Atlantic track points (1,936 storms, 1851–2026); 2,112 monthly rows | Monthly ARMA/SARIMA forecasting, historical storm forcing, GNN storm-crossing labels |
+| **Ocean Drift Trajectories** | NOAA AOML Global Drifter Program (`drifter_6hour_qc`, 2023–2025) | 145,820 6-hourly QC fixes → 6,004 non-overlapping 24h drift legs across 226 buoys (4,826 undrogued, 148 active cyclone) | Causal physics drift baselines, buoy-grouped residual drift ML, scenario weighting |
+
+### Reproducing the Datasets
+
+All public observational datasets (NOAA ETOPO1 bathymetry, NOAA IBTrACS tracks, NOAA AWOIS, NOAA ENC Direct, Wikidata, OpenStreetMap, and NOAA GDP drifters) can be fetched and merged with a single command:
+
+```bash
+# Preview the pipeline without downloading
+python scripts/reproduce_data.py --dry-run
+
+# Fetch public raw datasets (skips already-cached files unless --force is passed) and build processed CSV/GeoJSON files
+python scripts/reproduce_data.py
+
+# Optional: also retrain survival/GNN weights and execute all six notebooks
+python scripts/reproduce_data.py --with-retrain --with-notebooks
+```
+
+Individual data fetchers can also be run standalone:
+* `python scripts/fetch_environmental_data.py` — NOAA ETOPO1 NetCDF and NOAA IBTrACS North Atlantic CSV.
+* `python scripts/fetch_external_wrecks.py` — NOAA AWOIS, NOAA ENC Direct, Wikidata SPARQL, and OpenStreetMap Overpass snapshots.
+* `python scripts/fetch_noaa_gdp_drifters.py` — NOAA AOML 6-hourly drifter trajectories and paired 24-hour drift legs.
+* `python scripts/merge_multi_source_wrecks.py` — Deduplicated shipwreck catalog and monthly IBTrACS time series.
+
+To include the archival Wikipedia vessel cohort (`data/processed/clean_shipwrecks.*`), extract candidate articles from a local Wikipedia XML dump and run the two-pass LLM cleaner against an OpenAI-compatible endpoint before running `reproduce_data.py`:
+
+```bash
+python -m src.modules.wiki_extractor --dump /path/to/enwiki-latest-pages-articles.xml.bz2 --out data/raw
+python scripts/run_local_cleaner.py --input data/raw/wikipedia_maritime_extracts.jsonl --base-url http://localhost:8080/v1 --model qwen3.6
+python scripts/reproduce_data.py
+```
+
+---
+
+## Analysis Notebooks (`notebooks/`)
+
+Six reproducible Jupyter notebooks cover exploratory analysis, unsupervised regimes, climatology forecasting, residual modeling, bi-directional shipwreck search, and classification (generated via `scripts/build_notebooks.py`):
+
+1. **[01_shipwreck_catalog_eda.ipynb](notebooks/01_shipwreck_catalog_eda.ipynb)** — Five-source provenance breakdown, Caribbean spatial depth distribution, covariate correlation matrix, sounded vs. ETOPO1 comparison, and conditional casualty tables.
+2. **[02_spatial_corridors_and_regimes.ipynb](notebooks/02_spatial_corridors_and_regimes.ipynb)** — Haversine `DBSCAN` coastal shipwreck corridors (11 clusters + 694 isolated offshore sites) and `StandardScaler → PCA → k-means` physical regimes (5 regimes; 97.1% variance in 5 PCs).
+3. **[03_cyclone_climatology_forecasting.ipynb](notebooks/03_cyclone_climatology_forecasting.ipynb)** — 1851–2026 IBTrACS monthly cyclone energy decomposition, ADF stationarity ($p < 0.0001$), `ACF`/`PACF`, and out-of-sample 2015–2025 `ARMA(2,0,1)` / `SARIMA` holdout forecasts.
+4. **[04_drift_and_bathymetry_residual_models.ipynb](notebooks/04_drift_and_bathymetry_residual_models.ipynb)** — Top-3 causal physics baselines vs. `Ridge`, `LASSO`, and `Huber` residual models on 6,004 NOAA GDP drift legs (`GroupKFold` by buoy) and 1,102 sounded shipwrecks (in-fold regime features).
+5. **[05_historical_bidirectional_search.ipynb](notebooks/05_historical_bidirectional_search.ipynb)** — Coupled Forward ∩ Backward Bayesian KDE closure over NOAA ETOPO1 and IBTrACS across 10 documented historical wrecks (1622–2015) and 3 missing-shipwreck search projections (*SS Marine Sulphur Queen*, *1715 Fleet Consort*, *USS Cyclops*).
+6. **[06_scenario_weighting_and_fate_classification.ipynb](notebooks/06_scenario_weighting_and_fate_classification.ipynb)** — Calibrated Top-3 scenario rankers (`KNN`, `LogisticRegression`, `DecisionTree`, `RandomForest`, `HistGradientBoosting`), tree-ensemble drift residuals, pre-loss historical fate classification, and NOAA S-57 navigation hazard classification.
 
 ---
 
@@ -124,54 +154,49 @@ The framework ingests publicly available reanalysis and observational datasets:
 ```text
 stochastic-marine-drift/
 ├── data/
-│   ├── raw/                  # Atmospheric, hydrodynamic, and bathymetric grids
-│   ├── processed/            # Structured wreck inventories and training features
-│   └── networks/             # Caribbean shipping network definitions (GeoJSON)
+│   ├── raw/                  # Bathymetry rasters, IBTrACS tracks, drifter snapshots, external registries
+│   ├── processed/            # Deduplicated wreck catalogs, drift legs, trained artifacts, GeoJSON exports
+│   └── networks/             # Caribbean convoy and roadstead graph (GeoJSON)
 ├── src/
-│   ├── profiles/             # Vessel taxonomy and hydrodynamics
+│   ├── profiles/             # Vessel hydrodynamic profiles and macro-archetype presets
 │   │   ├── vessel_class.py   # VesselProfile dataclass and leeway definitions
-│   │   └── presets.py        # Calibrated vessel parameters (Galleon, Sloop, etc.)
-│   ├── modules/              # Decoupled physics engines
-│   │   ├── wind.py           # ERA5 atmospheric ingestion and Weibull turbulence
-│   │   ├── current.py        # Copernicus multi-depth velocity and Ekman shear
+│   │   └── presets.py        # Calibrated historical and modern vessel parameters
+│   ├── modules/              # Environmental physics solvers and observational data loaders
+│   │   ├── data_loaders.py   # NOAA ETOPO1 NetCDF & IBTrACS loaders + KDTree batch enrichment
+│   │   ├── multi_source.py   # Five-source shipwreck ingestion, filtering, backfill & deduplication
+│   │   ├── wind.py           # Wind decomposition, Weibull turbulence & coastal breeze
+│   │   ├── current.py        # Multi-depth current interpolation and Ekman shear
 │   │   ├── stokes.py         # Wave mass transport (Stokes drift)
 │   │   ├── deep_water.py     # 3D descent/ascent physics and hydrodynamic glide
-│   │   ├── extreme_event.py  # IBTrACS cyclonic storm field modeling
-│   │   ├── collision.py      # GEBCO bathymetric grounding filter
-│   │   ├── sediment.py       # Multi-century sediment burial & sensor attenuation
-│   │   ├── wiki_extractor.py # Streaming parser for Wikipedia archive dumps
-│   │   └── roadstead_network.py # Historical roadstead & convoy routing expansion
-│   ├── agents/               # Archival intelligence and NLP
+│   │   ├── extreme_event.py  # Parametric Holland cyclonic storm vortex model
+│   │   ├── collision.py      # Bilinear bathymetric grounding filter
+│   │   ├── wiki_extractor.py # Streaming parser for Wikipedia XML dumps
+│   │   └── roadstead_network.py # Historical roadstead & convoy routing graph builder
+│   ├── agents/               # Archival text extraction and epistemic uncertainty calibration
 │   │   ├── parser.py         # Unstructured logbook parameter extractor
-│   │   ├── judge.py          # Kev-0.8b System-One hallucination & credibility judge
-│   │   ├── train_domain_model.py # DoRA fine-tuning for historical parameter extraction
+│   │   ├── judge.py          # Kev/Jev System-One grounding & credibility judge
+│   │   ├── train_domain_model.py # DoRA fine-tuning scaffold for historical extraction
 │   │   └── epistemic.py      # Source reliability tiering and prior covariance
-│   ├── models/               # Core simulation and learning engines
-│   │   ├── forward_drift.py  # Monte Carlo surface drift simulation
-│   │   ├── backtrack.py      # Discrete Lagrangian reverse-time optimizer
-│   │   ├── neural_ode.py     # Continuous Physics-Informed Neural ODE
-│   │   ├── foundering.py     # Survival model with Hierarchical Bayesian partial pooling
-│   │   ├── convoy_gnn.py     # Spatio-temporal graph network for convoy dispersion
+│   ├── models/               # Simulation, bi-directional search, survival, GNN & residual ML
+│   │   ├── forward_drift.py  # Monte Carlo surface drift, reef grounding & 3D descent engine
+│   │   ├── backtrack.py      # Discrete Lagrangian reverse-time backtracker
+│   │   ├── bidirectional_search.py # Forward ∩ Backward 2D KDE closure over ETOPO1/IBTrACS
+│   │   ├── neural_ode.py     # Continuous Physics-Informed Neural ODE (RK4)
+│   │   ├── hybrid_pipeline.py # DBSCAN/PCA/k-means, IBTrACS ARMA/SARIMA, residual regression
+│   │   ├── classifiers.py    # Top-3 scenario rankers, tree-ensemble residuals & casualty classifiers
+│   │   ├── foundering.py     # Cox PH survival model with Bayesian partial pooling
+│   │   ├── convoy_gnn.py     # Graph Attention Network (GAT) on IBTrACS storm crossings
 │   │   ├── debris_field.py   # Bivariate Gaussian artifact scatter generator
-│   │   ├── post_depositional.py # Multi-century storm dispersal & site formation
-│   │   ├── validation.py     # Ground-truth benchmark suite & SAR metrics
-│   │   ├── retrain_pipeline.py # Supervised retraining & out-of-sample evaluation pipeline
-│   │   └── search_planning.py # IAMSAR optimal POS survey trackline generator
-│   ├── visualization/        # Interactive cartography & spatial visual analytics
-│   │   ├── map_viewer.py     # Dual-layer Leaflet interactive search map
-│   │   ├── descent_3d.py     # 3D water column hydrodynamic glide trajectory
-│   │   └── diagnostics.py    # Hull fatigue & wave stress survival curves
-│   ├── utils/                # Utility and evaluation routines
-│   │   ├── geo.py            # Geodesic metrics and raster spatial sampling
-│   │   ├── paleo.py          # Coral proxy temperature and density corrections
-│   │   ├── metrics.py        # Containment rate and Search Area Reduction (SAR)
-│   │   └── exporters.py      # Marine chartplotter KML/KMZ and GPX export suite
-│   ├── cli.py                # Unified terminal command-line interface
-├── reports/                  # Generated benchmark and visual artifacts
-│   └── visualizations/       # Standalone HTML interactive maps and figures
-├── notebooks/                # Model calibration, verification, and visual analytics
-├── tests/                    # Unit and integration test suites
-├── environment.yml           # Conda environment specification (recommended)
+│   │   ├── post_depositional.py # Post-depositional storm dispersal & site formation
+│   │   ├── validation.py     # 10-wreck historical benchmark & 3 missing-wreck search suite
+│   │   └── retrain_pipeline.py # Supervised retraining on cleaned vessel cohort
+│   └── utils/                # Geodesic conversions and search-theory evaluation metrics
+│       ├── geo.py            # Haversine distance, bearings, and metric coordinate offsets
+│       └── metrics.py        # Containment probability and Search Area Reduction (SAR)
+├── scripts/                  # Data fetchers, multi-source merger, LLM cleaner & notebook builder
+├── notebooks/                # Six analysis and benchmark notebooks (01–06)
+├── tests/                    # Automated unit, integration, and regression test suite
+├── environment.yml           # Conda environment specification
 └── requirements.txt          # Pip package dependencies
 ```
 
@@ -179,83 +204,91 @@ stochastic-marine-drift/
 
 ## Installation & Environment Setup
 
-### Option A: Conda (Recommended)
+### Conda (Recommended)
 
-Conda (or Mamba) is strongly recommended for this framework because core dependencies (`OpenDrift`, `GDAL`, `GEOS`, `PROJ`, `netCDF4`, `Cartopy`, `rasterio`) require compiled C/Fortran libraries. Conda manages these binaries natively across Linux and macOS.
+Conda (or Mamba) is recommended because geospatial dependencies (`GDAL`, `GEOS`, `PROJ`, `netCDF4`, `Cartopy`, `rasterio`) rely on compiled native libraries.
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/stochastic-marine-drift.git
+git clone <repository-url>
 cd stochastic-marine-drift
 
-# Create and activate the conda environment
 conda env create -f environment.yml
 conda activate smd-drift
 
-# Verify test suite
 pytest
 ```
 
-### Option B: Python venv & Pip
+### Python `venv` & `pip`
 
-If using standard virtual environments, ensure underlying system development headers (`libgdal-dev`, `libgeos-dev`, `libproj-dev`, `libnetcdf-dev`) are installed on your OS prior to running `pip install`:
+When using a standard virtual environment, install the system libraries (`libgdal-dev`, `libgeos-dev`, `libproj-dev`, `libnetcdf-dev`) before installing Python packages:
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/stochastic-marine-drift.git
+git clone <repository-url>
 cd stochastic-marine-drift
 
-# Create and activate virtual environment
 python3 -m venv venv
 source venv/bin/activate
 
-# Install dependencies
 pip install -r requirements.txt
-
-# Verify test suite
 pytest
 ```
 
 ---
 
-## Validation & Benchmarks
+## Empirical Benchmarks
 
-Model performance is benchmarked against a curated cohort of historical Caribbean losses with confirmed archaeological site coordinates:
+### 1. Historical Bi-Directional Validation (`src/models/validation.py`)
 
-* **Nuestra Señora de Atocha (1622)**: Florida Keys (Marquesas Keys); hurricane loss, known primary ballast mound and secondary scatter trail ($17\text{ m}$ depth).
-* **Santa Margarita (1622)**: Florida Keys; consort galleon grounded on Quicksands reef ($8\text{ m}$ depth).
-* **HMS Looe (1744)**: Looe Key Sanctuary, Florida; 44-gun frigate barrier reef collision.
-* **SS El Faro (2015)**: Bahamas / Atlantic approach; modern container carrier lost during Hurricane Joaquin (abyssal glide benchmark, $4,600\text{ m}$ depth).
+Ten documented Caribbean and Western Atlantic losses (1622–2015; depths from 4 m to 4,600 m) are evaluated over NOAA ETOPO1 bathymetry and NOAA IBTrACS cyclones (for post-1851 events), blind to seafloor ground truth during forward drift and downstream-evidence backtracking:
 
-### Search Theory Evaluation Results
+| Historical Target | Year | Storm Forcing | Seafloor Term. % | Pred. Depth (m) | Forward 95% ($\text{km}^2$) | Joint 95% ($\text{km}^2$) | Joint SAR % | Centroid Err | $P_{95}$ |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Nuestra Señora de Atocha** | 1622 | 1622 Hurricane (archival) | 100.0% grounded | 10.5 | 514.6 | 389.4 | 91.0% | 8.01 km | True |
+| **Santa Margarita** | 1622 | 1622 Hurricane (archival) | 100.0% grounded | 10.6 | 515.9 | 398.7 | 90.8% | 6.80 km | True |
+| **Urca de Lima (1715 Fleet)** | 1715 | 1715 Hurricane (archival) | 100.0% grounded | 10.4 | 532.7 | 388.6 | 91.0% | 5.26 km | True |
+| **HMS Looe** | 1744 | 1744 Gale (archival) | 100.0% grounded | 8.7 | 648.9 | 422.0 | 82.6% | 5.85 km | True |
+| **HMS Fowey** | 1748 | Coastal trade drift | 36.7% grounded | 6.5 | 302.5 | 247.9 | 89.8% | 3.34 km | True |
+| **El Cazador** | 1784 | 1784 Winter Gulf storm | 95.0% foundered | 51.8 | 1,505.6 | 1,505.6 | 84.5% | 21.40 km | True |
+| **SS Central America** | 1857 | NOAA IBTrACS 1857-09-12 | 100.0% foundered | 2,167.1 | 1,058.6 | 880.5 | 86.9% | 3.99 km | True |
+| **RMS Rhone** | 1867 | NOAA IBTrACS 1867-10-29 | 100.0% grounded | 5.4 | 568.3 | 393.0 | 83.8% | 5.27 km | True |
+| **SS Valbanera** | 1919 | NOAA IBTrACS 1919-09-10 | 86.7% term. | 14.3 | 694.4 | 387.8 | 92.6% | 5.84 km | True |
+| **SS El Faro** | 2015 | NOAA IBTrACS Joaquin | 30.0% foundered | 4,854.3 | 581.9 | 517.0 | 92.3% | 13.64 km | True |
+| **10-Wreck Aggregate** | — | ETOPO1 + IBTrACS | Mean: 84.8% | — | — | — | Mean: 88.5% | Mean: 7.94 km | 100.0% ($P_{80}=80\%$) |
 
-| Benchmark Target | Year | Water Depth ($m$) | Drift ($hr$) | Naive Area ($\text{km}^2$) | Model 95% Area ($\text{km}^2$) | Search Area Reduction (SAR %) | Centroid Error | $P_{95}$ | $P_{80}$ | $P_{50}$ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nuestra Señora de Atocha** | 1622 | 17 | 5.0 | 4,310.1 | 142.9 | **96.7%** | 4.89 km | **True** | **True** | False |
-| **Santa Margarita** | 1622 | 8 | 5.8 | 4,310.1 | 147.5 | **96.6%** | 0.43 km | **True** | **True** | **True** |
-| **HMS Looe** | 1744 | 60 | 3.8 | 2,424.5 | 121.7 | **95.0%** | 1.33 km | **True** | **True** | **True** |
-| **SS El Faro** | 2015 | 4,600 | 4.5 | 6,734.6 | 148.9 | **97.8%** | 2.10 km | **True** | **True** | **True** |
-| **Cohort Aggregate** | — | — | — | — | — | **Mean: 96.5%** | **Mean: 2.19 km** | **100.0%** | **100.0%** | **75.0%** |
+* **Missing-Shipwreck Search Projections (`data/processed/missing_wrecks_search_polygons.geojson`):**
+  * ***SS Marine Sulphur Queen* (1963):** Forward `4,560 km²` ∩ Backward from USCG Key West debris → `2,675 km²` (87.7% SAR, MAP `24.68°N, -82.92°W`, ~318 m depth).
+  * ***1715 Plate Fleet Unfound Consort* (*Nieves / El Ciervo*):** 100% grounded on Vero–Sebastian ETOPO1 barrier reef → `659 km²` (87.4% SAR).
+  * ***USS Cyclops AC-4* (1918):** Tier-3 epistemic deep-water search corridor → `5,783 km²` (85.1% SAR).
 
-### Dual-Layer Site Plotting
-Outputs export both the **Initial Touchdown Site** (anchored primary ballast mound core and 95% confidence contour) and the **Post-Depositional Secondary Dispersion Area** (migrated silver/gold scatter centroid, wide metal detection corridor polygon, and storm-driven migration vector) to [`historical_benchmark_suite.geojson`](data/processed/historical_benchmark_suite.geojson).
+### 2. Hybrid Physics-Guided ML, Time-Series & Survival Results
 
-### Phase 10 Out-of-Sample Holdout Evaluation
-Retrained survival classifiers and GNN models evaluated on the unseen holdout test cohort (1,026 vessels; 25% partition):
-
-| Metric | Holdout Evaluation | Scope / Purpose |
-| :--- | :---: | :--- |
-| **Harrell's $C$-index** | **0.9086** | Rank concordance between predicted hazard and survival duration |
-| **Brier Score** | **0.2815** | Mean squared error of calibrated survival probability |
-| **Mean SAR Area Reduction** | **97.5%** | Search area reduction against naive 20 nmi circular LKP baselines |
-| **Convoy GNN Final Loss** | **$4 \times 10^{-5}$** | Mean detachment loss across 21-node/25-edge roadstead corridors |
+* **NOAA GDP 24h Ocean Drift (4,541 train / 1,463 test legs; 56 held-out buoys, `GroupKFold`):**
+  * Naive Zero-Drift LKP: `21.39 km` mean ($R^2 = -0.011$)
+  * Physics Top-3 Equal Mean: `14.42 km`
+  * Physics Single Best (`S1`): `10.79 km` ($R^2 = 0.724$)
+  * Weighted Top-3 Physics (`HistGradientBoosting` ranker): `10.79 km` ($P_{95} = 25.06\text{ km}$)
+  * Weighted Physics + Polynomial Ridge Residual: `9.65 km` ($R^2 = 0.758$)
+  * Weighted Physics + Random Forest / GBDT Residual: `9.59 km` mean / `7.71 km` median ($R^2 = 0.766$, −55.2% vs. Naive)
+* **Sounded Shipwreck Bathymetry Residual ($N = 1,102$ directly sounded wrecks, in-fold PCA/k-means):**
+  * Train Median Baseline: $R^2_{\log} = -0.002$ (MAE `33.6 m`)
+  * ETOPO1 Only: $R^2_{\log} = 0.096$ (MAE `28.4 m`)
+  * ML-Only (no ETOPO1): $R^2_{\log} = 0.401$
+  * Hybrid (ETOPO1 + In-Fold Regime PCA/k-means + Residual Poly-Ridge): $R^2_{\log} = 0.636$, median error `2.69 m`, MAE `21.88 m`
+* **NOAA IBTrACS Monthly Cyclone Energy (1950–2014 train → 2015–2025 holdout, 132 months):**
+  * Seasonal Climatology Baseline: $\text{RMSE}_{\log 1p} = 0.9916$ ($R^2 = 0.6594$)
+  * Deseasonalized `ARMA(2,0,1)`: $\text{RMSE}_{\log 1p} = 0.9709$ ($R^2 = 0.6734$)
+* **Casualty & Navigation Hazard Classification:**
+  * Historical Pre-Loss Reef Grounding ($N = 784$, excluding post-loss `cause_of_loss`): holdout ROC-AUC `0.770` (binary) and `0.743` (4-class macro OvR).
+  * NOAA S-57 Navigation Wreck Hazard ($N = 4,332$, ETOPO1 + IBTrACS covariates): 3-class macro OvR ROC-AUC `0.713`, balanced accuracy `0.543`.
+* **Supervised Survival & Convoy GNN Retraining (`src/models/retrain_pipeline.py`):**
+  * Holdout Harrell's $C$-index `0.7514`, fixed-horizon Brier score `0.1824`, Convoy GAT post-2010 IBTrACS validation loss `0.00168` (train `0.00163`).
 
 ---
 
-## References & Documentation
+## Package Documentation
 
 * Vessel Hydrodynamics & Macro-Archetype Taxonomy: [src/profiles/README.md](src/profiles/README.md)
-* Decoupled Environmental Physics Solvers & Roadstead Graph Engine: [src/modules/README.md](src/modules/README.md)
-* Archival NLP Extraction, Kev/Jev Quality Judge & Epistemic Priors: [src/agents/README.md](src/agents/README.md)
-* Forward Drift, Backtracker & Simulation Models: [src/models/README.md](src/models/README.md)
-* Geodesic Utilities, Spatial Metrics & Paleoclimate: [src/utils/README.md](src/utils/README.md)
+* Environmental Physics Solvers, Data Loaders & Roadstead Graph: [src/modules/README.md](src/modules/README.md)
+* Archival NLP Extraction, Quality Judge & Epistemic Priors: [src/agents/README.md](src/agents/README.md)
+* Simulation, Bi-Directional Search & Machine Learning Models: [src/models/README.md](src/models/README.md)
+* Geodesic Utilities & Search Theory Metrics: [src/utils/README.md](src/utils/README.md)

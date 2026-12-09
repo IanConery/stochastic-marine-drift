@@ -251,3 +251,54 @@ def test_article_cache_export_with_full_text(tmp_path: Path, extractor: WikiMari
     assert data["title"] == "Nuestra Señora de Atocha"
     assert data["full_text"] == full_text_sample
     assert data["wiki_url"] == "https://en.wikipedia.org/wiki/Nuestra_Se%C3%B1ora_de_Atocha"
+
+
+def test_decimal_coord_templates_infobox_fields_and_long_infobox_recall(extractor: WikiMaritimeExtractor):
+    """Verify decimal {{coord}} templates, fathoms/depth, armament, and text past char 2000."""
+    # Decimal directional template
+    lat1, lon1 = extractor.extract_coordinates("Location: {{coord|24.5292|N|82.2525|W|display=title}}")
+    assert lat1 == pytest.approx(24.5292, abs=1e-4)
+    assert lon1 == pytest.approx(-82.2525, abs=1e-4)
+
+    # Signed decimal template
+    lat2, lon2 = extractor.extract_coordinates("Site: {{coord|23.5967|-73.8933|region:BS}}")
+    assert lat2 == pytest.approx(23.5967, abs=1e-4)
+    assert lon2 == pytest.approx(-73.8933, abs=1e-4)
+
+    # Long infobox (> 2500 chars) followed by Caribbean sinking body text, fathoms depth, and guns
+    padding = "| Ship notes = " + ("detailed naval construction log " * 90) + "\n"
+    long_article = {
+        "title": "HMS Test Frigate (1740)",
+        "extract": (
+            "{{Infobox ship\n"
+            "| Ship tonnage = 850 tons bm\n"
+            "| Ship armament = 44 × 18-pounder cannons\n"
+            "| Ship fate = Wrecked on reef, 5 February 1744\n"
+            + padding
+            + "}}\n"
+            "HMS Test Frigate was a 44-gun frigate that struck a reef off the Florida Keys "
+            "and sank in 10 fathoms of water at {{coord|24.5467|N|81.4050|W}}."
+        ),
+        "categories": ["1740 ships", "1744 shipwrecks"],
+    }
+    cand = extractor.filter_article(long_article)
+    assert cand is not None
+    assert cand.year == 1744
+    assert cand.tonnage == 850.0
+    assert cand.armament_guns == 44
+    assert cand.water_depth_m == pytest.approx(18.3, abs=0.1)
+    assert cand.lat == pytest.approx(24.5467, abs=1e-4)
+    assert cand.lon == pytest.approx(-81.4050, abs=1e-4)
+
+    # Scrapped-only vessel mentioning Caribbean only in References must be rejected
+    scrapped = {
+        "title": "HMS Unwrecked (1800)",
+        "extract": (
+            "{{Infobox ship | Ship fate = Broken up in 1825 }}\n"
+            "She served in the Channel fleet and was never lost.\n"
+            "== References ==\n"
+            "See Caribbean shipwrecks of 1805 where another vessel sank."
+        ),
+        "categories": ["1800 ships"],
+    }
+    assert extractor.filter_article(scrapped) is None

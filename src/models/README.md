@@ -1,37 +1,34 @@
 # Simulation Engines & Machine Learning Models (`src/models/`)
 
-This package contains the forward Monte Carlo particle drift engine, the inverse-time trajectory backtracker, the Physics-Informed Neural ODE adjoint solver, dynamic foundering survival classifiers, and archaeological debris field generators.
+This package contains the forward Monte Carlo particle drift simulator, reverse-time trajectory backtracker, bi-directional spatial closure engine, Physics-Informed Neural ODE solver, dynamic foundering survival model, convoy Graph Attention Network, post-depositional dispersal model, and hybrid physics-guided machine learning pipelines.
 
 ---
 
-## 1. The Bi-Directional Optimization Loop
+## 1. Bi-Directional Coupling Architecture
 
-The central methodological innovation of the framework is the **bi-directional coupling** between the forward simulator and the inverse backtracker.
+Forward drift simulation and inverse backtracking operate as coupled components:
 
 ```mermaid
 flowchart TD
     subgraph InverseLoop["1. Inverse Backtrack (Discovered Ground Truth Wrecks)"]
         WRECKS["Confirmed Seafloor Wreck Coordinates<br/>(Atocha, Santa Margarita, HMS Looe, El Faro)"] --> ASCENT["3D Terminal Ascent (-V_deep)"]
         ASCENT --> SPS["Calculated Surface Point of Sink (SPS)"]
-        SPS --> WEATHER["Sample ERA5 & IBTrACS at exact SPS timestamp"]
+        SPS --> WEATHER["Sample Bathymetry & IBTrACS at SPS Timestamp"]
     end
 
     subgraph MLLoop["2. Supervised Survival Learning"]
         WEATHER --> TRAIN["Extracted Training Features:<br/>• Sustained Wave Height (Hs)<br/>• Wave Steepness & Period (Tp)<br/>• Wind Stress Integral<br/>• Hull Cargo & Draft"]
-        TRAIN --> RSF["Random Survival Forest<br/>(foundering.py)"]
+        TRAIN --> CPH["Cox Proportional Hazards +<br/>Bayesian Partial Pooling (foundering.py)"]
     end
 
     subgraph ForwardLoop["3. Forward Drift Simulation"]
-        RSF --> FORWARD["Forward Engine (forward_drift.py)<br/>Empirically triggers underwater phase<br/>when learned stress threshold is breached"]
+        CPH --> FORWARD["Forward Engine (forward_drift.py)<br/>Triggers underwater descent<br/>when learned hazard rate is breached"]
     end
 ```
 
-### The Two Core Functions of the Backtracker:
-1. **Generating Synthetic Training Labels**: By tracing confirmed seafloor wrecks backward through multi-depth Copernicus current vectors, the model computes the exact Surface Point of Sink (SPS). Intersecting the SPS with historical climate grids samples the real wave heights and wind stresses at the moment of loss, providing the ground-truth training data for the dynamic foundering survival model.
-2. **Bi-Directional Bayesian Closure (Shrinking the Search Box)**: When searching for an undiscovered wreck:
-   * **Forward Pass**: 1,000 particles fan out from Last Known Position (LKP) across a wide search corridor ($50 \times 30\text{ nmi}$).
-   * **Backward Pass**: Reverse particles propagate upward and backward from candidate seafloor bathymetric anomalies.
-   * **The Intersection**: The overlap between the forward and backward probability clouds defines the **Maximum A Posteriori (MAP) resting box**, shrinking search areas by **$85\text{–}95\%$**.
+### Dual Role of the Backtracker
+1. **Supervised Survival Label Extraction**: Tracing confirmed seafloor wrecks backward through multi-depth current vectors estimates the Surface Point of Sink (SPS). Intersecting the SPS with historical bathymetry and storm records provides environmental stress covariates for training the foundering survival model.
+2. **Bi-Directional Bayesian Closure**: For historical losses with independent downstream evidence (recovered debris, survivor rescues, or wreckage sightings), forward particles seeded from the Last Known Position (LKP) are intersected with reverse particles propagated from the downstream evidence via 2D Gaussian KDE ($P_{\text{joint}} \propto P_{\text{fwd}} \cdot P_{\text{bwd}}^{\gamma}$), yielding calibrated 50%, 80%, and 95% seafloor search polygons.
 
 ---
 
@@ -39,157 +36,121 @@ flowchart TD
 
 Propagates ensemble particle swarms under coupled stochastic forces:
 $$\vec{V}_{\text{particle}}(t) = \vec{V}_{\text{current}}(t, \mathbf{x}) + \vec{U}_{\text{Stokes}}(t, \mathbf{x}) + \vec{L}(t, \vec{U}_{10})$$
-Where leeway drift $\vec{L}$ includes downwind and crosswind components with stochastic jibe tack switching:
+where leeway drift $\vec{L}$ includes downwind and crosswind components with stochastic jibe tack switching:
 $$P(\text{jibe}) = 1 - e^{-\lambda_{\text{jibe}} \Delta t}$$
 
 ### Crew Behavioral State Machine
-Simulates discrete maritime decisions under worsening storm states:
+Simulates discrete maritime transitions under severe weather:
 1. **`SAILING_DAMAGED`**: Steered drift under jury rig.
 2. **`HEAVED_TO`**: Bow into seas; downwind leeway drops by $50\%$.
-3. **`JETTISONING_CARGO`**: Triggered when cumulative stress reaches $45\%$ of structural capacity. Crew throws cargo overboard, reducing cargo mass by $40\%$ and boosting reserve buoyancy.
-4. **`DERELICT_DEAD_DRIFT`**: Total loss of steering; passive unpowered leeway drift.
-5. **`GROUNDED_ON_REEF`**: Terminal event when effective depth $D_{\text{eff}} \le Z_{\text{draft}}$.
-6. **`FOUNDERED`**: Terminal event when cumulative stress breaches the hull threshold. Triggers 3D water column descent and debris field generation.
+3. **`JETTISONING_CARGO`**: Triggered when cumulative stress reaches $45\%$ of structural capacity, reducing cargo mass by $40\%$ and increasing reserve buoyancy.
+4. **`DERELICT_DEAD_DRIFT`**: Loss of steering; passive unpowered leeway drift.
+5. **`GROUNDED_ON_REEF`**: Terminal state when effective depth $D_{\text{eff}} \le Z_{\text{draft}}$.
+6. **`FOUNDERED`**: Terminal state when cumulative structural fatigue or the survival hazard breaches threshold, triggering 3D water-column descent and debris field deposition.
 
 ---
 
 ## 3. Archaeological Debris Field Model (`debris_field.py`)
 
-Shipwrecks are extended spatial debris fields (Muckelroy, 1978). The model outputs a **Two-Component Bivariate Gaussian Footprint**:
-* **Primary Ballast Mound**: Dense anchors, bronze/iron ordnance, and ballast stones settle compactly at touchdown $\mathbf{x}_{\text{touchdown}}$ with major/minor axes scaled to vessel dimensions.
-* **Peripheral Scatter Trail**: Lighter shattered timbers, rigging, and cargo drift downstream along the deep current vector $\vec{V}_{\text{deep}}$ during descent, forming an elongated secondary dispersal ellipse.
+Generates a two-component bivariate Gaussian seafloor footprint (Muckelroy, 1978):
+* **Primary Ballast Mound**: Dense anchors, ordnance, and ballast settle near touchdown $\mathbf{x}_{\text{touchdown}}$ with axes scaled to vessel length and beam.
+* **Peripheral Scatter Trail**: Lighter timbers, rigging, and cargo drift downstream along the deep current vector $\vec{V}_{\text{deep}}$ during descent, forming an elongated secondary dispersal ellipse.
 * **Output**: GeoJSON FeatureCollection with 95% confidence contour polygons.
 
 ---
 
 ## 4. Discrete Inverse Lagrangian Backtracker (`backtrack.py`)
 
-Traces reverse trajectories from candidate seafloor wreck sites backward through time to locate the Surface Point of Sink (SPS) and reconstruct the initial Last Known Position (LKP):
+Traces reverse trajectories from candidate seafloor sites or downstream surface sightings backward in time:
 
-1. **Phase 1: 3D Vertical Ascent**:
+1. **3D Vertical Ascent**:
    $$\Delta \mathbf{x}_{\text{ascent}} = -(\vec{V}_{\text{deep}} + \vec{V}_{\text{glide}}) \cdot \frac{Z_{\text{depth}}}{w_{\text{term}}}$$
-   Reverses deep multi-tier ocean currents and hydrodynamic hull glide to calculate the exact SPS coordinate ensemble and covariance matrix.
-2. **Phase 2: Reverse Surface Drift**:
+   Reverses deep ocean currents and hydrodynamic hull glide from seafloor coordinates to the Surface Point of Sink (SPS) ensemble.
+2. **Reverse Surface Drift**:
    $$\mathbf{x}(t - \Delta t) = \mathbf{x}(t) - \vec{V}_{\text{effective}}(t) \cdot \Delta t$$
-   Reverses coupled surface wind, Ekman shear, Stokes wave drift, and rig-specific leeway vectors.
-3. **Bayesian Velocity Gating**:
-   Clips reverse velocity vectors to physical maximum sailing bounds ($V_{max} \le 6\text{ knots} \approx 3.087\text{ m/s}$), preventing exponential numerical diffusion.
-4. **Bi-Directional Bayesian Closure (`compute_intersection`)**:
-   Computes the spatial overlap between forward-propagated particles and reverse backtracked particles, establishing the Maximum A Posteriori (MAP) resting box and reducing search areas by $85\%\text{–}95\%$.
+   Integrates surface wind, Ekman shear, Stokes drift, and rig-specific leeway backward in time.
+3. **Velocity Gating**:
+   Bounds reverse velocities to physical maximum sailing speeds ($V_{\max} \le 6\text{ knots} \approx 3.087\text{ m/s}$) to limit reverse-time diffusion.
+4. **Spatial Intersection (`compute_intersection`)**:
+   Computes the spatial overlap between forward-propagated and reverse-backtracked particle clouds to produce the Maximum A Posteriori (MAP) search polygon.
 
 ---
 
 ## 5. Continuous Physics-Informed Neural ODE (`neural_ode.py`)
 
-Continuous-time adjoint trajectory optimizer mitigating numerical diffusion across long drift durations:
+Continuous-time PyTorch RK4 trajectory solver for inverse drift reconstruction:
 
 $$\frac{d\mathbf{x}}{dt} = f_{\theta}(\mathbf{x}(t), t, \mathbf{u}(t))$$
 
-### PINN Loss Formulation:
+### Loss Formulation
 $$\mathcal{L} = \mathcal{L}_{\text{data}} + \lambda_{\text{ns}} \mathcal{L}_{\text{Navier-Stokes}} + \lambda_{\text{speed}} \mathcal{L}_{\text{speed}}$$
 
-* **$\mathcal{L}_{\text{Navier-Stokes}}$ (Fluid Continuity)**: Penalizes divergence in the horizontal velocity field using exact PyTorch autograd:
+* **$\mathcal{L}_{\text{Navier-Stokes}}$ (Horizontal Continuity)**: Penalizes divergence in the horizontal velocity field via PyTorch autograd:
   $$\nabla \cdot \vec{V} = \frac{\partial u}{\partial x} + \frac{\partial v}{\partial y} = 0, \quad \mathcal{L}_{\text{ns}} = \mathbb{E}[(\nabla \cdot \vec{V})^2]$$
-* **$\mathcal{L}_{\text{speed}}$ (Naval Architecture Velocity Ceiling)**:
-  $$\mathcal{L}_{\text{speed}} = \mathbb{E}\left[\max(0, \|\vec{V}\| - V_{\text{max}})^2\right]$$
-* **Integrator**: Built-in 4th-order Runge-Kutta (`rk4_step`) and Euler continuous integrators. Exports continuous trajectory corridors and GeoJSON LineStrings.
+* **$\mathcal{L}_{\text{speed}}$ (Maximum Hull Speed Penalty)**:
+  $$\mathcal{L}_{\text{speed}} = \mathbb{E}\left[\max(0, \|\vec{V}\| - V_{\max})^2\right]$$
+* **Integrator**: Built-in 4th-order Runge-Kutta (`rk4_step`) and Euler integrators exporting GeoJSON LineString trajectories.
 
 ---
 
-## 6. Dynamic Foundering Survival Classifier (`foundering.py`)
+## 6. Dynamic Foundering Survival Model (`foundering.py`)
 
-Replaces hardcoded sinking heuristics with a supervised survival analysis model that predicts foundering dynamically from wave energy and hull fatigue:
+Cox Proportional Hazards survival model (`lifelines.CoxPHFitter`) predicting foundering hazard from wave energy and hull fatigue:
 
 $$\lambda(t \mid \mathbf{X}) = \lambda_0(t) \exp(\boldsymbol{\beta}^T \mathbf{X}) \cdot \theta_{\text{archetype}}$$
 
 ### Hierarchical Bayesian Partial Pooling
-To resolve the $N=1$ sample sparsity challenge across obscure historical vessel names, subtype hazard multipliers shrink toward their parent Macro-Archetype prior:
+To address sample sparsity across historical vessel designations, subtype hazard multipliers shrink toward their parent Macro-Archetype prior:
 $$\theta_j = \omega_j \hat{y}_j + (1 - \omega_j) \mu_k, \quad \omega_j = \frac{n_j}{n_j + \kappa}$$
-* For common subtypes ($n_j \gg 1$), $\omega_j \to 1$ (relying on subtype observations).
-* For rare subtypes ($n_j = 1$), $\omega_j \to 0$ (shrinking to the macro-archetype physical baseline $\mu_k$).
+* For common subtypes ($n_j \gg 1$), $\omega_j \to 1$.
+* For rare subtypes ($n_j = 1$), $\omega_j \to 0$, shrinking toward the macro-archetype baseline $\mu_k$.
 
-### Coupling with Forward Simulator
-During Monte Carlo propagation, step foundering probabilities are evaluated:
+### Forward Simulator Coupling
+At each time step $\Delta t$, foundering probability is evaluated as:
 $$P(\text{founder in }[t, t+\Delta t]) = 1 - \exp\left(-\lambda(t \mid \mathbf{X}) \cdot \frac{\Delta t}{3600}\right)$$
-When triggered, particles transition to `ParticleState.FOUNDERED`, initiating 3D water column descent and Muckelroy debris field site formation.
+When triggered, particles transition to `ParticleState.FOUNDERED`, initiating 3D water-column descent and debris field deposition.
 
 ---
 
-## 7. Spatio-Temporal Graph Neural Network (`convoy_gnn.py`)
+## 7. Convoy Breakdown Graph Attention Network (`convoy_gnn.py`)
 
-Models fleet network connectivity and predicts convoy cohesion breakdown and straggler separation under severe weather:
+Models historical shipping network connectivity and estimates corridor detachment risk under tropical cyclones:
 
-* **Maritime Route Graph**: Dynamic graph $\mathcal{G} = (\mathcal{V}, \mathcal{E}, \mathbf{X}_t)$ loaded from [`caribbean_convoy_routes.geojson`](../../data/networks/caribbean_convoy_routes.geojson) representing 14 historical ports, roadsteads, and choke points (Havana, Veracruz, Cartagena, Portobelo, Mona Passage, Florida Straits) and 13 maritime corridors.
-* **Message Passing (`GATConv`)**: 2-layer Graph Attention Network with edge attributes:
-  * Node features: spatial coordinates, 10m wind speed, wave height, distance to storm eye ($R_{\text{cyclone}}$), and local fleet density.
-  * Edge features: corridor distance, baseline historical hazard, ocean current speed, headwind opposition angle, and storm intensity.
-* **Outputs**:
-  * Edge detachment probability $P(\text{straggler} \mid e) \in [0, 1]$.
-  * Straggler scatter drift offset vector $(\Delta u, \Delta v)$ in m/s for seeding Monte Carlo forward drift simulations.
-* **Evaluator**: `ConvoyCohesionEvaluator` calculates fleet cohesion retention rates, identifies high-risk choke point breakdowns, and exports evaluation GeoJSON.
+* **Maritime Route Graph**: Graph $\mathcal{G} = (\mathcal{V}, \mathcal{E}, \mathbf{X})$ loaded from [`caribbean_convoy_routes.geojson`](../../data/networks/caribbean_convoy_routes.geojson) containing 21 ports, submerged harbors, roadsteads, and choke points connected by 25 corridors.
+* **Message Passing (`GATConv`)**: Two-layer Graph Attention Network with node features (coordinates, 10 m wind speed, wave height, distance to storm eye, local fleet density) and edge features (corridor distance, empirical wreck hazard, current speed, headwind angle, storm intensity).
+* **Training & Evaluation**: Trained on pre-2010 NOAA IBTrACS hurricane crossings combined with empirical multi-source corridor wreck density, and evaluated out-of-sample on post-2010 IBTrACS crossings. Outputs per-corridor straggler probability $P(\text{straggler} \mid e) \in [0, 1]$ and scatter drift offset vectors $(\Delta u, \Delta v)$.
 
 ---
 
-## 8. Post-Depositional Site Formation & Multi-Century Storm Dispersal (`post_depositional.py`)
+## 8. Post-Depositional Site Formation (`post_depositional.py`)
 
-Simulates centuries of subsequent tropical cyclones acting on seafloor wrecks from the year of loss to the present day (Muckelroy, 1978; Mathewson, 1986):
+Simulates multi-century tropical cyclone reworking of seafloor wreck sites from loss year to the present (Muckelroy, 1978; Mathewson, 1986):
 
-### Differential Transport Regimes
-* **Immobile Primary Core (Ballast Mound)**: Dense river cobbles, 2-ton cannons, and bower anchors remain anchored at the initial touchdown site $\mathbf{X}_{\text{touchdown}}$, accumulating scour depressions ($\Delta z_{\text{scour}}$) as bottom currents excavate underlying sediment.
-* **Mobile Secondary Scatter (Silver, Gold, Cargo)**: In shallow water ($d < 50\text{ m}$), storm waves generate near-bed orbital velocities $u_b = \frac{\pi H_s}{T_p \sinh(kd)}$. When bed shear stress exceeds the mobilization threshold ($u_b \ge 0.8\text{ m/s}$), light artifacts saltate downstream along the storm surge heading.
-
-### Multi-Component GeoJSON Visualization
-The model explicitly exports both the initial predicted resting site and the multi-century dispersed search area:
-1. `initial_touchdown_site`: Point feature at the exact initial sinking coordinates.
-2. `ballast_mound_95_percent_contour`: Compact ellipse enclosing the dense ballast and ordnance mound.
-3. `migrated_artifact_scatter_centroid`: Point feature representing the present-day center of mass of displaced coins and light artifacts.
-4. `secondary_scatter_95_percent_contour`: Elongated polygon defining the present-day magnetometer and metal detection search corridor.
-5. `storm_driven_migration_vector`: LineString vector connecting the primary mound to the secondary scatter centroid.
+* **Immobile Primary Core**: Dense ballast, ordnance, and anchors remain near $\mathbf{X}_{\text{touchdown}}$, developing sediment scour depressions ($\Delta z_{\text{scour}}$).
+* **Mobile Secondary Scatter**: In shallow water ($d < 50\text{ m}$), storm waves induce near-bed orbital velocities $u_b = \frac{\pi H_s}{T_p \sinh(kd)}$. When $u_b \ge 0.8\text{ m/s}$, lighter artifacts saltate downstream along the surge vector.
+* **GeoJSON Exports**: Emits `initial_touchdown_site`, `ballast_mound_95_percent_contour`, `migrated_artifact_scatter_centroid`, `secondary_scatter_95_percent_contour`, and `storm_driven_migration_vector`.
 
 ---
 
-## 9. Historical Ground-Truth Benchmark Validation (`validation.py`)
+## 9. Historical Bi-Directional Validation & Missing-Wreck Search (`bidirectional_search.py`, `validation.py`)
 
-Validates the full end-to-end framework against documented archaeological ground truth across four historical and modern shipwrecks:
-
-1. **_Nuestra Señora de Atocha_ (1622)**: Spanish 3-mast galleon lost during the September 1622 hurricane in the Florida Keys. Primary ballast mound and secondary Hawk Channel scatter at $17\text{ m}$ depth.
-2. **_Santa Margarita_ (1622)**: Consort galleon to _Atocha_, grounded and broken up on the Quicksands reef at $8\text{ m}$ depth.
-3. **_HMS Looe_ (1744)**: British 44-gun 5th-rate frigate lost on the Florida barrier reef (Looe Key Sanctuary) at shallow depth with localized reef shoaling.
-4. **_SS El Faro_ (2015)**: Modern 790-foot roll-on/roll-off container vessel lost in the deep Atlantic abyss ($4,600\text{ m}$ depth) during Hurricane Joaquin.
-
-### Quantitative Search Theory Evaluation
-
-| Benchmark Target | Year | Depth ($m$) | Drift ($hr$) | Naive Area ($\text{km}^2$) | Model 95% Area ($\text{km}^2$) | Search Area Reduction | Centroid Error | $P_{95}$ | $P_{80}$ | $P_{50}$ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nuestra Señora de Atocha** | 1622 | 17 | 5.0 | 4,310.1 | 142.9 | **96.7%** | 4.89 km | **True** | **True** | False |
-| **Santa Margarita** | 1622 | 8 | 5.8 | 4,310.1 | 147.5 | **96.6%** | 0.43 km | **True** | **True** | **True** |
-| **HMS Looe** | 1744 | 60 | 3.8 | 2,424.5 | 121.7 | **95.0%** | 1.33 km | **True** | **True** | **True** |
-| **SS El Faro** | 2015 | 4,600 | 4.5 | 6,734.6 | 148.9 | **97.8%** | 2.10 km | **True** | **True** | **True** |
-| **Cohort Summary** | — | — | — | — | — | **Mean: 96.5%** | **Mean: 2.19 km** | **100.0%** | **100.0%** | **75.0%** |
-
-### Dual-Layer Geospatial Plotting
-All benchmark simulations export unified GeoJSON (`data/processed/historical_benchmark_suite.geojson`) displaying both:
-* **The Initial Predicted Sinking / Touchdown Site**: High-confidence primary ballast mound centroid and anchored 95% confidence polygon.
-* **The Post-Depositional Dispersion Footprint**: Present-day migrated coin/cargo scatter centroid, elongated search polygon, and storm-driven migration displacement vectors.
+Couples `ForwardDriftSimulator`, `ReverseLagrangianBacktracker`, and `PhysicsInformedNeuralODE` over NOAA ETOPO1 bathymetry (`caribbean_etopo1.nc`) and NOAA IBTrACS cyclones across:
+* **10 Documented Wrecks (1622–2015)**: *Atocha*, *Santa Margarita*, *Urca de Lima*, *HMS Looe*, *HMS Fowey*, *El Cazador*, *SS Central America*, *RMS Rhone*, *SS Valbanera*, and *SS El Faro* — 100.0% 95%-containment (80.0% at 80%), 88.5% mean SAR, 84.8% seafloor termination, and 7.94 km mean centroid error.
+* **3 Undiscovered Wrecks (`MISSING_HISTORICAL_WRECKS`)**: *SS Marine Sulphur Queen* (1963; 87.7% SAR), *1715 Fleet Unfound Consort* (87.4% SAR), and *USS Cyclops* (1918; 85.1% SAR), exported to `data/processed/missing_wrecks_search_polygons.geojson`.
 
 ---
 
-## 10. Supervised Retraining & Out-of-Sample Holdout Pipeline (`retrain_pipeline.py`)
+## 10. Hybrid Physics-Guided ML Pipeline (`hybrid_pipeline.py`, `classifiers.py`)
 
-Executes the automated Step 5 retraining and evaluation loop on the real-world historical corpus extracted from Wikimedia XML dumps:
+* **Unsupervised Corridors & Regimes (`fit_spatial_corridors_dbscan`, `fit_casualty_regimes_pca_kmeans`)**: Haversine `DBSCAN` coastal corridors and `StandardScaler → PCA → k-means` physical regimes across 5,641 multi-source wrecks.
+* **Cyclone Time-Series Forecasting (`run_ibtracs_time_series_forecast`)**: Seasonal decomposition, ADF stationarity testing, `ACF`/`PACF`, and temporal-holdout `ARMA(2,0,1)` / `SARIMA` forecasting on 1950–2025 IBTrACS monthly cyclone energy.
+* **Drift & Bathymetry Residual Modeling (`run_physics_baseline_scenarios`, `run_drift_residual_ablation`, `run_shipwreck_depth_residual_ablation`)**: Top-3 causal physics baselines paired with cross-validated `Ridge`, `LASSO`, and `Huber` residual models on 6,004 NOAA GDP drifter legs (`GroupKFold` by buoy) and 1,102 directly sounded shipwrecks (with in-fold `RegimeClusterFeatureAdder`).
+* **Scenario Weighting & Casualty Classifiers (`run_scenario_weighting_and_ensembles`, `run_historical_fate_classification`, `run_noaa_hazard_classification`)**: Out-of-fold calibrated Top-3 scenario rankers (`KNN`, `LogisticRegression`, `DecisionTree`, `RandomForest`, `HistGradientBoosting`), tree-ensemble drift residuals ($R^2 = 0.766$, `9.59 km` mean error), pre-loss historical fate classification, and 4,332-wreck NOAA S-57 hazard classification.
 
-1. **Ingestion & Stratified Partitioning**:
-   * Reads 4,110 extracted Caribbean casualty records from `data/raw/wikipedia_maritime_extracts.jsonl` and 363 spatial wrecks from `data/processed/expanded_shipwreck_catalog.geojson`.
-   * Preserves a rigorous 75/25 stratified holdout partition (3,084 train / 1,026 test) across Macro-Archetypes and taphonomic exposure classes.
-   * Ingests 27 right-censored near-miss observations (intentional beachings, survived damaged with jettisoned cargo) alongside catastrophic foundering losses to directly eliminate Abraham Wald survivorship bias.
-2. **Lagrangian Backtracking Calibration**:
-   * Traces discrete Lagrangian particle ensembles backward from confirmed seafloor depths to compute Surface Points of Sink (SPS).
-3. **Dynamic Foundering Retraining**:
-   * Refits `DynamicFounderingModel` with Hierarchical Bayesian partial pooling across macro-archetypes, serialized to `data/processed/foundering_model.pkl`.
-4. **Convoy Breakdown GNN Retraining**:
-   * Retrains `ConvoyBreakdownGNN` on the expanded 21-node, 25-edge roadstead navigation network (`data/networks/caribbean_convoy_routes.geojson`), serialized to `data/processed/convoy_gnn.pt`.
-5. **Out-of-Sample Evaluation Metrics (`data/processed/phase10_retraining_metrics.json`)**:
-   * **Harrell's $C$-index**: **0.9086** on unseen test cohort.
-   * **Brier Score**: **0.2815**.
-   * **Mean SAR Area Reduction**: **97.5%** against naive 20 nmi LKP uncertainty circles.
-   * **GNN Final Training Loss**: **$4 \times 10^{-5}$**.
+---
+
+## 11. Supervised Retraining Pipeline (`retrain_pipeline.py`)
+
+Retrains `DynamicFounderingModel` and `ConvoyBreakdownGNN` on the 784 NOAA-enriched historical vessels (`data/processed/clean_shipwrecks.jsonl`, 590 train / 194 test, 125 right-censored near-misses):
+* Uses NOAA IBTrACS wind exposure, ETOPO1 water depths (including depths sampled at backtracked SPS coordinates), and pre-2010 vs. post-2010 IBTrACS storm crossings with empirical corridor wreck density for the Convoy GAT.
+* Writes holdout metrics (Harrell's $C$-index `0.7514`, Brier score `0.1824`, backtracker SAR `97.2%`, and post-2010 GNN validation loss `0.00168`) to `data/processed/retraining_metrics.json`.

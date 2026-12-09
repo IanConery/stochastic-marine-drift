@@ -101,7 +101,7 @@ def interpolate_current_with_depth(
 ) -> Tuple[float, float]:
     """Interpolate horizontal ocean current between surface and deep reference layers.
 
-    Uses smooth exponential decay transitioning from surface current to deep column.
+    Uses a smooth cosine taper transitioning from surface current to deep column.
 
     Args:
         depth_m: Current depth below surface (positive down, e.g. 30.0 for 30m depth).

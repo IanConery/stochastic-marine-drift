@@ -4,8 +4,6 @@ import json
 import pytest
 
 from src.models.backtrack import (
-    BacktrackParticle,
-    BacktrackSimulationResult,
     IntersectionResult,
     ReverseLagrangianBacktracker,
 )

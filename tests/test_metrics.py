@@ -1,6 +1,5 @@
 """Unit tests for search theory evaluation metrics (containment and SAR)."""
 
-import pytest
 
 from src.utils.metrics import (
     compute_centroid_error,

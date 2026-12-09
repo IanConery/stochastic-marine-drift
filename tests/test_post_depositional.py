@@ -6,7 +6,6 @@ import pytest
 
 from src.models.post_depositional import (
     PostDepositionalDispersalModel,
-    PostDepositionalSiteState,
     compute_bottom_orbital_velocity,
     solve_wave_wavenumber,
 )

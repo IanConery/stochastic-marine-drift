@@ -4,33 +4,16 @@ from dataclasses import dataclass, field
 import json
 import math
 from typing import Any, Dict, List, Optional, Tuple
-import numpy as np
 
 from src.profiles.vessel_class import VesselProfile
-
-# Meters per degree latitude (approximate on WGS84 sphere)
-METERS_PER_DEG_LAT = 111139.0
+from src.utils.geo import meters_to_lat_lon_offsets as _geo_meters_to_lat_lon_offsets
 
 
 def meters_to_lat_lon_offsets(
     dx_meters: float, dy_meters: float, origin_lat: float
 ) -> Tuple[float, float]:
-    """Convert local Cartesian meter offsets (East, North) to (delta_lat, delta_lon) in degrees.
-
-    Args:
-        dx_meters: Eastward offset in meters.
-        dy_meters: Northward offset in meters.
-        origin_lat: Reference latitude in degrees.
-
-    Returns:
-        Tuple of (delta_lat_deg, delta_lon_deg).
-    """
-    d_lat = dy_meters / METERS_PER_DEG_LAT
-    cos_lat = math.cos(math.radians(origin_lat))
-    # Prevent division by zero near poles
-    cos_lat = max(0.01, abs(cos_lat))
-    d_lon = dx_meters / (METERS_PER_DEG_LAT * cos_lat)
-    return d_lat, d_lon
+    """Convert local Cartesian meter offsets (East, North) to (delta_lat, delta_lon) in degrees."""
+    return _geo_meters_to_lat_lon_offsets(dx_meters, dy_meters, reference_lat=origin_lat)
 
 
 def generate_confidence_ellipse_points(

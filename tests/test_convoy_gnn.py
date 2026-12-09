@@ -1,7 +1,6 @@
 """Unit and integration tests for Spatio-Temporal Convoy Breakdown Graph Neural Network."""
 
 import os
-import pytest
 import torch
 
 from src.models.convoy_gnn import (
@@ -51,7 +50,6 @@ def test_convoy_gnn_forward_pass():
     model = ConvoyBreakdownGNN(node_dim=6, edge_dim=5, hidden_dim=16)
 
     num_nodes = 14
-    num_edges = 13
     x = torch.randn(num_nodes, 6)
     edge_index = torch.tensor([[0, 1, 2, 3], [1, 2, 3, 0]], dtype=torch.long)
     edge_attr = torch.randn(4, 5)

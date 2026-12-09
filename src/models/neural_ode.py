@@ -1,18 +1,13 @@
 """Continuous Physics-Informed Neural ODE (PINN-ODE) for reverse trajectory reconstruction."""
 
-import json
-import math
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
-import numpy as np
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import torch
 import torch.nn as nn
 
 from src.profiles.presets import SPANISH_GALLEON_1620
 from src.profiles.vessel_class import VesselProfile
 from src.utils.geo import (
-    METERS_PER_DEGREE_LAT,
     knots_to_m_s,
-    lat_lon_to_meters_offsets,
     meters_to_lat_lon_offsets,
 )
 
@@ -39,6 +34,9 @@ class ReverseDriftVectorField(nn.Module):
         self.state_dim = state_dim
         self.env_dim = env_dim
         self.max_speed_ms = max_speed_ms
+        # Characteristic spatial (10 km) and temporal (1 hr) scales to avoid Tanh saturation
+        self.spatial_scale_m = 10000.0
+        self.time_scale_s = 3600.0
 
         # Total input: [x, y, t] + env_features
         input_dim = state_dim + 1 + env_dim
@@ -54,6 +52,29 @@ class ReverseDriftVectorField(nn.Module):
         # Initialize final layer with small weights for smooth near-linear starting behavior
         nn.init.xavier_uniform_(self.net[-1].weight, gain=0.1)
         nn.init.zeros_(self.net[-1].bias)
+
+    def raw_velocity(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        u_env: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute unclipped effective reverse velocity before soft-clipping."""
+        x_norm = x / self.spatial_scale_m
+        t_norm = t / self.time_scale_s
+        inp = torch.cat([x_norm, t_norm, u_env], dim=-1)
+        v_raw = self.net(inp)
+
+        # Baseline physical reverse velocity: inverting environmental currents
+        # u_env[:, 2:4] is [u_curr, v_curr], u_env[:, 4:6] is [u_stokes, v_stokes]
+        if u_env.shape[-1] >= 6:
+            u_baseline = -(u_env[:, 2:4] + u_env[:, 4:6])
+        elif u_env.shape[-1] >= 4:
+            u_baseline = -u_env[:, 2:4]
+        else:
+            u_baseline = torch.zeros_like(x)
+
+        return v_raw + u_baseline
 
     def forward(
         self,
@@ -71,19 +92,7 @@ class ReverseDriftVectorField(nn.Module):
         Returns:
             Reverse velocity tensor dx/dt of shape (batch_size, 2) in m/s.
         """
-        inp = torch.cat([x, t, u_env], dim=-1)
-        v_raw = self.net(inp)
-
-        # Baseline physical reverse velocity: inverting environmental currents
-        # u_env[:, 2:4] is [u_curr, v_curr], u_env[:, 4:6] is [u_stokes, v_stokes]
-        if u_env.shape[-1] >= 6:
-            u_baseline = -(u_env[:, 2:4] + u_env[:, 4:6])
-        elif u_env.shape[-1] >= 4:
-            u_baseline = -u_env[:, 2:4]
-        else:
-            u_baseline = torch.zeros_like(x)
-
-        v_eff = v_raw + u_baseline
+        v_eff = self.raw_velocity(x, t, u_env)
 
         # Smooth soft-clipping to prevent runaway velocities
         speed = torch.norm(v_eff, dim=-1, keepdim=True).clamp(min=1e-6)
@@ -277,9 +286,9 @@ class PhysicsInformedNeuralODE(nn.Module):
         t_sample = t_span[mid_idx].unsqueeze(0).expand(x_sample.shape[0], 1)
         loss_ns = self.compute_ns_divergence_loss(x_sample, t_sample, u_env)
 
-        # 3. Speed bounding loss
-        velocities = self.vector_field(x_sample, t_sample, u_env)
-        loss_speed = self.compute_speed_penalty(velocities)
+        # 3. Speed bounding loss evaluated on unclipped velocity so gradient pressure is active
+        raw_velocities = self.vector_field.raw_velocity(x_sample, t_sample, u_env)
+        loss_speed = self.compute_speed_penalty(raw_velocities)
 
         loss_total = loss_data + self.lambda_ns * loss_ns + self.lambda_speed * loss_speed
 
@@ -320,7 +329,7 @@ class PhysicsInformedNeuralODE(nn.Module):
             "loss_speed": [],
         }
 
-        for epoch in range(epochs):
+        for _epoch in range(epochs):
             optimizer.zero_grad()
             pred = self.forward(x0, t_span, u_env, method="rk4")
             losses = self.evaluate_losses(pred, target_trajectory, t_span, u_env)

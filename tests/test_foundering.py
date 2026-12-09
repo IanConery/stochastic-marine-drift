@@ -3,16 +3,14 @@
 import os
 import tempfile
 import pandas as pd
-import pytest
 
-from src.models.forward_drift import EnvironmentalConditions, ForwardDriftSimulator, ParticleState
+from src.models.forward_drift import EnvironmentalConditions, ForwardDriftSimulator
 from src.models.foundering import (
     BayesianPartialPooler,
     DynamicFounderingModel,
     SyntheticCohortGenerator,
-    train_and_save_default_model,
 )
-from src.profiles.presets import BERMUDA_SLOOP_1710, SPANISH_GALLEON_1620
+from src.profiles.presets import SPANISH_GALLEON_1620
 
 
 def test_synthetic_cohort_generation():

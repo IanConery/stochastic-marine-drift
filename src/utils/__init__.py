@@ -1,4 +1,4 @@
-"""Utility functions for spatial math, geodesic metrics, search theory evaluation, and paleoclimate corrections."""
+"""Utility functions for spatial math, geodesic metrics, and search theory evaluation."""
 
 from src.utils.geo import (
     KNOTS_TO_M_S,

@@ -1,13 +1,13 @@
 """Expansion and management engine for Caribbean colonial roadsteads, submerged ports, and convoy diversion corridors."""
 
 import argparse
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from src.utils.geo import haversine_bearing_deg, haversine_distance_m
+from src.utils.geo import haversine_distance_m
 
 logger = logging.getLogger(__name__)
 

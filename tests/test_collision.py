@@ -1,7 +1,6 @@
 """Unit tests for bathymetric collision, wave trough plunge, and reef grounding filter."""
 
 import numpy as np
-import pytest
 
 from src.modules.collision import (
     BathymetricGrid,

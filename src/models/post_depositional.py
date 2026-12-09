@@ -3,16 +3,12 @@
 from dataclasses import dataclass, field
 import json
 import math
-from typing import Any, Dict, List, Optional, Tuple, Union
-import numpy as np
+from typing import Any, Dict, List
 
-from src.models.debris_field import DebrisField, generate_confidence_ellipse_points
+from src.models.debris_field import generate_confidence_ellipse_points
 from src.modules.extreme_event import TropicalCyclone
 from src.utils.geo import (
-    METERS_PER_DEGREE_LAT,
-    haversine_bearing_deg,
     haversine_distance_m,
-    lat_lon_to_meters_offsets,
     meters_to_lat_lon_offsets,
 )
 

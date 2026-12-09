@@ -3,11 +3,10 @@
 from dataclasses import dataclass, field
 import json
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from src.models.forward_drift import EnvironmentalConditions, ForwardSimulationResult
-from src.modules.collision import BathymetricGrid
 from src.modules.current import compute_total_surface_drift_current
 from src.modules.deep_water import simulate_3d_ascent_backtrack
 from src.modules.stokes import compute_stokes_drift_vector
@@ -56,9 +55,11 @@ class IntersectionResult:
     search_area_reduction_pct: float
     map_centroid_lat: float
     map_centroid_lon: float
+    has_overlap: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
+            "has_overlap": self.has_overlap,
             "overlap_bounds": {
                 "lat_min": round(self.overlap_lat_min, 5),
                 "lat_max": round(self.overlap_lat_max, 5),
@@ -172,8 +173,8 @@ class BacktrackSimulationResult:
         has_terminal = any(p.is_terminal for p in forward_result.particles)
 
         if target_stage == "sps" or (target_stage == "auto" and has_terminal):
-            fwd_lats = [p.seafloor_lat or p.lat for p in forward_result.particles if p.is_terminal]
-            fwd_lons = [p.seafloor_lon or p.lon for p in forward_result.particles if p.is_terminal]
+            fwd_lats = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in forward_result.particles if p.is_terminal]
+            fwd_lons = [p.seafloor_lon if p.seafloor_lon is not None else p.lon for p in forward_result.particles if p.is_terminal]
             bwd_lats = [p.sps_lat for p in self.valid_particles]
             bwd_lons = [p.sps_lon for p in self.valid_particles]
         else:
@@ -186,11 +187,11 @@ class BacktrackSimulationResult:
         if not fwd_lats or not bwd_lats:
             raise ValueError("Both forward and backtrack results must have valid positions.")
 
-        # Forward bounding box with 5th to 95th percentiles to avoid extreme outlier skew
+        # Forward bounding box covering central 95% (2.5th to 97.5th percentiles)
         f_lat_min, f_lat_max = float(np.percentile(fwd_lats, 2.5)), float(np.percentile(fwd_lats, 97.5))
         f_lon_min, f_lon_max = float(np.percentile(fwd_lons, 2.5)), float(np.percentile(fwd_lons, 97.5))
 
-        # Backtrack bounding box
+        # Backtrack bounding box covering central 95%
         b_lat_min, b_lat_max = float(np.percentile(bwd_lats, 2.5)), float(np.percentile(bwd_lats, 97.5))
         b_lon_min, b_lon_max = float(np.percentile(bwd_lons, 2.5)), float(np.percentile(bwd_lons, 97.5))
 
@@ -200,30 +201,29 @@ class BacktrackSimulationResult:
         ov_lon_min = max(f_lon_min, b_lon_min)
         ov_lon_max = min(f_lon_max, b_lon_max)
 
-        # Compute bounding areas in km^2
-        ref_lat = (ov_lat_min + ov_lat_max) / 2.0
-        cos_ref = math.cos(math.radians(ref_lat))
+        # Compute bounding areas in km^2 using the joint mean latitude as reference
+        ref_lat = (float(np.mean(fwd_lats)) + float(np.mean(bwd_lats))) / 2.0
+        cos_ref = max(0.01, abs(math.cos(math.radians(ref_lat))))
         km_per_lat = METERS_PER_DEGREE_LAT / 1000.0
         km_per_lon = (METERS_PER_DEGREE_LAT * cos_ref) / 1000.0
 
         fwd_area = max(0.1, (f_lat_max - f_lat_min) * km_per_lat * (f_lon_max - f_lon_min) * km_per_lon)
         bwd_area = max(0.1, (b_lat_max - b_lat_min) * km_per_lat * (b_lon_max - b_lon_min) * km_per_lon)
 
-        if ov_lat_max > ov_lat_min and ov_lon_max > ov_lon_min:
+        has_overlap = ov_lat_max > ov_lat_min and ov_lon_max > ov_lon_min
+        if has_overlap:
             inter_area = (ov_lat_max - ov_lat_min) * km_per_lat * (ov_lon_max - ov_lon_min) * km_per_lon
             centroid_lat = (ov_lat_min + ov_lat_max) / 2.0
             centroid_lon = (ov_lon_min + ov_lon_max) / 2.0
+            sar_pct = max(0.0, min(99.0, (1.0 - (inter_area / fwd_area)) * 100.0))
         else:
-            # If percentiles do not strictly overlap, take the narrowest gap between their centers
-            inter_area = min(fwd_area, bwd_area) * 0.10
+            # Disjoint bounding boxes: report zero overlap and zero SAR instead of fabricating area
+            inter_area = 0.0
+            sar_pct = 0.0
             centroid_lat = (float(np.mean(fwd_lats)) + float(np.mean(bwd_lats))) / 2.0
             centroid_lon = (float(np.mean(fwd_lons)) + float(np.mean(bwd_lons))) / 2.0
-            ov_lat_min = centroid_lat - 0.02
-            ov_lat_max = centroid_lat + 0.02
-            ov_lon_min = centroid_lon - 0.02
-            ov_lon_max = centroid_lon + 0.02
-
-        sar_pct = max(0.0, min(99.0, (1.0 - (inter_area / fwd_area)) * 100.0))
+            ov_lat_min = ov_lat_max = centroid_lat
+            ov_lon_min = ov_lon_max = centroid_lon
 
         return IntersectionResult(
             overlap_lat_min=ov_lat_min,
@@ -236,6 +236,7 @@ class BacktrackSimulationResult:
             search_area_reduction_pct=sar_pct,
             map_centroid_lat=centroid_lat,
             map_centroid_lon=centroid_lon,
+            has_overlap=has_overlap,
         )
 
     def to_geojson(self) -> Dict[str, Any]:
@@ -341,12 +342,9 @@ class ReverseLagrangianBacktracker:
         else:
             cwl_speed = dwl_speed * math.tan(math.radians(divergence_deg))
 
-        leeway_heading_deg = (wind_dir_to + jibe_sign * divergence_deg) % 360.0
-        leeway_rad = math.radians(leeway_heading_deg)
-        total_leeway_speed = math.hypot(dwl_speed, cwl_speed)
-
-        u_leeway = total_leeway_speed * math.sin(leeway_rad)
-        v_leeway = total_leeway_speed * math.cos(leeway_rad)
+        wind_rad = math.radians(wind_dir_to)
+        u_leeway = dwl_speed * math.sin(wind_rad) + jibe_sign * cwl_speed * math.cos(wind_rad)
+        v_leeway = dwl_speed * math.cos(wind_rad) - jibe_sign * cwl_speed * math.sin(wind_rad)
         return u_leeway, v_leeway
 
     def run(
@@ -361,10 +359,10 @@ class ReverseLagrangianBacktracker:
     ) -> BacktrackSimulationResult:
         """Execute reverse-time particle filter from seafloor resting site.
 
-        1. Phase 1 (Vertical Ascent): Traces particles backward through the water column
+        1. Vertical Ascent: Traces particles backward through the water column
            from seafloor to surface (Surface Point of Sink) against deep currents and glide.
-        2. Phase 2 (Surface Reverse Drift): Integrates backward from SPS across surface
-           wind, Ekman shear, and Stokes drift vectors while strictly bounding reverse speed.
+        2. Surface Reverse Drift: Integrates backward from SPS across surface
+           wind, Ekman shear, and Stokes drift vectors while bounding reverse speed.
 
         Args:
             seafloor_lat: Known or estimated seafloor wreck latitude.
@@ -389,10 +387,10 @@ class ReverseLagrangianBacktracker:
         base_ascent_time_s = seafloor_depth_m / w_term
 
         # Define deep current callback
-        def deep_current_fn(x: float, y: float, z: float) -> Tuple[float, float]:
+        def deep_current_fn(_x: float, _y: float, _z: float) -> Tuple[float, float]:
             return env.deep_current_u_m_s, env.deep_current_v_m_s
 
-        # Phase 1: Initialize particles at seafloor and perform 3D vertical ascent backtrack
+        # Vertical ascent backtrack from seafloor to Surface Point of Sink (SPS)
         for pid in range(self.num_particles):
             # Perturb seafloor coordinates within detection anomaly covariance
             p_dx = float(self.rng.normal(0.0, seafloor_uncertainty_m))
@@ -408,10 +406,10 @@ class ReverseLagrangianBacktracker:
                 else float(self.rng.uniform(0.0, 360.0))
             )
 
-            # Deep ascent
-            sps_dx, sps_dy, ascent_t = simulate_3d_ascent_backtrack(
-                seafloor_x_m=p_dx,
-                seafloor_y_m=p_dy,
+            # Deep ascent displacement relative to particle's perturbed seafloor site (0, 0)
+            ascent_dx, ascent_dy, ascent_t = simulate_3d_ascent_backtrack(
+                seafloor_x_m=0.0,
+                seafloor_y_m=0.0,
                 seafloor_depth_m=seafloor_depth_m,
                 profile=self.profile,
                 current_field_fn=deep_current_fn,
@@ -419,7 +417,7 @@ class ReverseLagrangianBacktracker:
                 num_depth_steps=max(10, int(seafloor_depth_m / 20.0)),
             )
 
-            sps_dlat, sps_dlon = meters_to_lat_lon_offsets(sps_dx, sps_dy, seafloor_lat)
+            sps_dlat, sps_dlon = meters_to_lat_lon_offsets(ascent_dx, ascent_dy, p_seafloor_lat)
             sps_lat = p_seafloor_lat + sps_dlat
             sps_lon = p_seafloor_lon + sps_dlon
 
@@ -440,7 +438,7 @@ class ReverseLagrangianBacktracker:
             )
             particles.append(p)
 
-        # Phase 2: Reverse Surface Drift Integration
+        # Reverse surface drift integration from SPS backward in time
         total_seconds = total_hours * 3600.0
         # Time remaining for surface drift after water column ascent
         remaining_surface_time_s = max(0.0, total_seconds - base_ascent_time_s)
@@ -450,9 +448,18 @@ class ReverseLagrangianBacktracker:
             t_elapsed_s = (step_idx + 1) * self.dt_seconds
 
             for p in particles:
-                # 1. Sample perturbed surface wind
+                # 1. Sample perturbed surface wind (including active tropical cyclone if present)
+                u_wind = env.u10_wind_m_s
+                v_wind = env.v10_wind_m_s
+                if env.active_cyclone is not None:
+                    u_cyc, v_cyc, _ = env.active_cyclone.evaluate_at_point(
+                        p.current_lat, p.current_lon
+                    )
+                    u_wind += u_cyc
+                    v_wind += v_cyc
+
                 u_wind_pert, v_wind_pert = perturb_wind_vector(
-                    env.u10_wind_m_s, env.v10_wind_m_s, rng=self.rng
+                    u_wind, v_wind, rng=self.rng
                 )
 
                 # 2. Surface ocean current with Ekman deflection
@@ -465,11 +472,19 @@ class ReverseLagrangianBacktracker:
                     include_ekman=True,
                 )
 
-                # 3. Stokes drift vector
+                # 3. Stokes drift vector (symmetric cyclonic sea-state scaling when active_cyclone is present)
+                hs_b = env.wave_height_hs_m
+                tp_b = env.wave_period_tp_s
+                wdir_b = env.wave_direction_deg
+                wspd_b = math.hypot(u_wind_pert, v_wind_pert)
+                if env.active_cyclone is not None and wspd_b > 15.0:
+                    hs_b = max(hs_b, min(14.5, 0.22 * wspd_b))
+                    tp_b = max(tp_b, min(14.0, 0.26 * wspd_b))
+                    _, wdir_b = wind_speed_and_direction(u_wind_pert, v_wind_pert)
                 u_stokes, v_stokes = compute_stokes_drift_vector(
-                    wave_height_m=env.wave_height_hs_m,
-                    peak_period_s=env.wave_period_tp_s,
-                    wave_direction_deg=env.wave_direction_deg,
+                    wave_height_m=hs_b,
+                    peak_period_s=tp_b,
+                    wave_direction_deg=wdir_b,
                 )
 
                 # 4. Leeway drift vector

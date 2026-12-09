@@ -1,7 +1,5 @@
 """Integration tests for historical ground-truth benchmark suite."""
 
-import json
-import pytest
 
 from src.models.validation import (
     HISTORICAL_BENCHMARKS,

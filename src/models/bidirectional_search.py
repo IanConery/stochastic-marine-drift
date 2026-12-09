@@ -1,0 +1,820 @@
+"""Bi-directional Forward ∩ Backward historical shipwreck search & Bayesian spatial closure engine.
+
+Couples:
+  1. Forward Monte Carlo drift (`ForwardDriftSimulator`) over real NOAA ETOPO1 bathymetry and
+     real NOAA IBTrACS / historical tropical cyclones (genuine reef grounding & 3D deep descent).
+  2. Reverse Lagrangian backtracking (`ReverseLagrangianBacktracker`) from independent downstream
+     archival evidence (floating debris, survivor lifeboat pick-up, wreckage sighting) — NEVER
+     leaking seafloor ground truth into the search phase.
+  3. Continuous Physics-Informed Neural ODE (`PhysicsInformedNeuralODE`) reverse path continuity
+     check enforcing Navier-Stokes divergence and maximum vessel speed bounds.
+  4. Bayesian 2D Gaussian KDE spatial closure: P_joint(x) ∝ P_forward(x) · P_backward(x),
+     extracting calibrated 50%/80%/95% Highest Posterior Density (HPD) search contours and true
+     Search Area Reduction (SAR %) for both historical validation and missing shipwreck search.
+"""
+
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+
+import numpy as np
+from scipy.stats import gaussian_kde
+import torch
+
+from src.agents.schemas import EpistemicPrior
+from src.models.backtrack import (
+    BacktrackSimulationResult,
+    IntersectionResult,
+    ReverseLagrangianBacktracker,
+)
+from src.models.forward_drift import (
+    EnvironmentalConditions,
+    ForwardDriftSimulator,
+    ForwardSimulationResult,
+)
+from src.models.neural_ode import PhysicsInformedNeuralODE
+from src.modules.collision import BathymetricGrid
+from src.modules.data_loaders import (
+    DEFAULT_ETOPO_PATH,
+    DEFAULT_IBTRACS_PATH,
+    ibtracs_row_to_cyclone,
+    load_etopo_bathymetry,
+    load_ibtracs_tracks,
+)
+from src.modules.deep_water import simulate_3d_descent
+from src.modules.extreme_event import TropicalCyclone
+from src.profiles.vessel_class import VesselProfile
+from src.utils.geo import (
+    METERS_PER_DEGREE_LAT,
+    haversine_distance_m,
+    lat_lon_to_meters_offsets,
+    meters_to_lat_lon_offsets,
+)
+from src.utils.metrics import (
+    compute_centroid_error,
+    compute_containment_status,
+    compute_search_area_reduction,
+)
+
+# Module-level lazy cache keyed by resolved path so repeated runs avoid re-reading 55 MB IBTrACS CSV or ETOPO NetCDF
+_ENV_CACHE: Dict[str, Any] = {}
+
+
+def get_cached_etopo_grid(etopo_path: str | Path = DEFAULT_ETOPO_PATH) -> Optional[BathymetricGrid]:
+    """Load and cache the real NOAA ETOPO1 Caribbean bathymetry grid if present on disk."""
+    path = Path(etopo_path)
+    key = f"etopo:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    grid = load_etopo_bathymetry(path)
+    _ENV_CACHE[key] = grid
+    return grid
+
+
+def get_cached_ibtracs(ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH) -> Any:
+    """Load and cache the real NOAA IBTrACS North Atlantic track table if present on disk."""
+    path = Path(ibtracs_path)
+    key = f"ibtracs:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    tracks = load_ibtracs_tracks(path)
+    _ENV_CACHE[key] = tracks
+    return tracks
+
+
+def resolve_historical_cyclone(
+    year: int,
+    ref_lat: float,
+    ref_lon: float,
+    loss_date_iso: Optional[str] = None,
+    fallback_storm: Optional[TropicalCyclone] = None,
+    max_dist_km: float = 400.0,
+    ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
+) -> Tuple[Optional[TropicalCyclone], str]:
+    """Resolve real NOAA IBTrACS TropicalCyclone for post-1851 losses, else return archival reconstruction.
+
+    `loss_date_iso` may be a date ('YYYY-MM-DD') or exact synoptic timestamp ('YYYY-MM-DD HH:MM').
+    """
+    if year >= 1851:
+        tracks = get_cached_ibtracs(ibtracs_path)
+        if tracks is not None and not tracks.empty:
+            sub = tracks[tracks["season"] == int(year)]
+            if loss_date_iso and not sub.empty:
+                ts_prefix = loss_date_iso.strip()
+                if len(ts_prefix) >= 13:
+                    # Match exact YYYY-MM-DD HH synoptic hour if provided
+                    exact_sub = sub[sub["iso_time"].dt.strftime("%Y-%m-%d %H:%M").str.startswith(ts_prefix[:13])]
+                    if not exact_sub.empty:
+                        sub = exact_sub
+                if len(sub) == len(tracks[tracks["season"] == int(year)]):
+                    day_sub = sub[sub["iso_time"].dt.strftime("%Y-%m-%d") == ts_prefix[:10]]
+                    if not day_sub.empty:
+                        sub = day_sub
+            if not sub.empty:
+                dists = np.array(
+                    [
+                        haversine_distance_m(ref_lat, ref_lon, float(r.lat), float(r.lon)) / 1000.0
+                        for r in sub.itertuples(index=False)
+                    ],
+                    dtype=np.float64,
+                )
+                valid_idx = np.where(dists <= max_dist_km)[0]
+                if len(valid_idx) > 0:
+                    if loss_date_iso:
+                        best_i = int(valid_idx[int(np.argmin(dists[valid_idx]))])
+                    else:
+                        winds = sub.iloc[valid_idx]["wind_ms"].fillna(0.0).to_numpy()
+                        best_i = int(valid_idx[int(np.argmax(winds))])
+                    row = sub.iloc[best_i]
+                    return ibtracs_row_to_cyclone(row), f"noaa_ibtracs:{row['name']}_{str(row['iso_time'])[:13]}"
+
+    if fallback_storm is not None:
+        return fallback_storm, f"archival_reconstructed:{fallback_storm.storm_name}"
+    return None, "none"
+
+
+@dataclass(frozen=True)
+class DownstreamEvidence:
+    """Independent downstream archival evidence used to seed reverse-time backtracking (zero ground-truth leakage)."""
+
+    description: str
+    lat: float
+    lon: float
+    hours_after_sink: float
+    uncertainty_m: float = 3500.0
+    evidence_profile: Optional[VesselProfile] = None
+
+
+@dataclass
+class KDEClosureResult:
+    """Calibrated 2D Gaussian KDE joint posterior P_joint(x) ∝ P_fwd(x) · P_bwd(x) and HPD search contours."""
+
+    has_overlap: bool
+    map_centroid_lat: float
+    map_centroid_lon: float
+    area_50_km2: float
+    area_80_km2: float
+    area_95_km2: float
+    forward_area_95_km2: float
+    backward_area_95_km2: float
+    closure_sar_vs_forward_pct: float
+    contour_95_bbox: Tuple[float, float, float, float]  # (lat_min, lat_max, lon_min, lon_max)
+    joint_sample_lats: List[float] = field(default_factory=list)
+    joint_sample_lons: List[float] = field(default_factory=list)
+    # Optional validation fields populated when ground truth is scored post-hoc
+    contained_in_50: Optional[bool] = None
+    contained_in_80: Optional[bool] = None
+    contained_in_95: Optional[bool] = None
+    # Grid arrays for Notebook 05 contour plotting
+    grid_lats: Optional[np.ndarray] = None
+    grid_lons: Optional[np.ndarray] = None
+    joint_density: Optional[np.ndarray] = None
+
+
+@dataclass
+class BiDirectionalSearchResult:
+    """Complete output of coupled Forward + Backward + PINN-ODE + KDE Closure search run."""
+
+    case_name: str
+    year: int
+    storm_source: str
+    bathymetry_source_label: str
+    forward_result: ForwardSimulationResult
+    backward_result: Optional[BacktrackSimulationResult]
+    box_intersection: Optional[IntersectionResult]
+    kde_closure: Optional[KDEClosureResult]
+    pinn_ode_diagnostics: Optional[Dict[str, float]]
+    # Seafloor termination transparency (never silently masks non-sinking simulations)
+    grounded_count: int
+    foundered_count: int
+    still_floating_count: int
+    terminal_fraction_pct: float
+    mean_predicted_depth_m: float
+    # Search area & localization metrics
+    naive_search_area_km2: float
+    forward_area_95_km2: float
+    forward_sar_pct: float
+    final_area_95_km2: float
+    final_sar_pct: float
+    final_map_lat: float
+    final_map_lon: float
+    # Validation fields (None for genuinely missing / undiscovered wrecks)
+    ground_truth_lat: Optional[float] = None
+    ground_truth_lon: Optional[float] = None
+    forward_centroid_error_km: Optional[float] = None
+    final_centroid_error_km: Optional[float] = None
+    forward_in_95: Optional[bool] = None
+    final_in_50: Optional[bool] = None
+    final_in_80: Optional[bool] = None
+    final_in_95: Optional[bool] = None
+    # Mode 2 forensic round-trip calibration (only run on known wrecks if requested)
+    roundtrip_sps_lat: Optional[float] = None
+    roundtrip_sps_lon: Optional[float] = None
+    roundtrip_lkp_error_km: Optional[float] = None
+
+    def summary_row(self) -> Dict[str, Any]:
+        """Return a flat tabular summary dict for DataFrames and JSON reports."""
+        return {
+            "case_name": self.case_name,
+            "year": self.year,
+            "storm_source": self.storm_source,
+            "bathymetry": self.bathymetry_source_label,
+            "grounded_pct": round(100.0 * self.grounded_count / max(1, self.forward_result.total_count), 1),
+            "foundered_pct": round(100.0 * self.foundered_count / max(1, self.forward_result.total_count), 1),
+            "terminal_pct": round(self.terminal_fraction_pct, 1),
+            "pred_depth_m": round(self.mean_predicted_depth_m, 1),
+            "naive_area_km2": round(self.naive_search_area_km2, 1),
+            "fwd_area_95_km2": round(self.forward_area_95_km2, 1),
+            "fwd_sar_pct": round(self.forward_sar_pct, 2),
+            "final_area_95_km2": round(self.final_area_95_km2, 1),
+            "final_sar_pct": round(self.final_sar_pct, 2),
+            "final_map_lat": round(self.final_map_lat, 5),
+            "final_map_lon": round(self.final_map_lon, 5),
+            "fwd_err_km": round(self.forward_centroid_error_km, 2) if self.forward_centroid_error_km is not None else None,
+            "final_err_km": round(self.final_centroid_error_km, 2) if self.final_centroid_error_km is not None else None,
+            "fwd_in_95": self.forward_in_95,
+            "final_in_95": self.final_in_95,
+            "final_in_80": self.final_in_80,
+            "final_in_50": self.final_in_50,
+            "pinn_loss_ns": self.pinn_ode_diagnostics.get("loss_ns") if self.pinn_ode_diagnostics else None,
+            "roundtrip_lkp_err_km": round(self.roundtrip_lkp_error_km, 2) if self.roundtrip_lkp_error_km is not None else None,
+        }
+
+
+def _safe_gaussian_kde(
+    lons: np.ndarray,
+    lats: np.ndarray,
+    floor_std_deg: float = 0.035,
+    bw_scale: float = 1.20,
+) -> gaussian_kde:
+    """Build a calibrated 2D Gaussian KDE incorporating bathymetric grid & archival uncertainty floor.
+
+    When particles collapse onto a narrow 1-pixel ETOPO1 reef ridge, raw sample covariance becomes
+    severely under-dispersed. Adding the physical measurement/grid covariance floor (~3.8 km,
+    reflecting 1-arc-min ETOPO1 resolution + unmodeled mesoscale shear) ensures properly calibrated
+    50%/80%/95% HPD containment contours.
+    """
+    pts = np.vstack([lons, lats])
+    rng = np.random.default_rng(0)
+    # Convolve particle cloud with physical grid/forcing floor variance via Gaussian jitter
+    pts_cal = pts + rng.normal(0.0, floor_std_deg, size=pts.shape)
+    try:
+        kde = gaussian_kde(pts_cal)
+        kde.set_bandwidth(kde.factor * bw_scale)
+        return kde
+    except np.linalg.LinAlgError:
+        pts_cal = pts + rng.normal(0.0, floor_std_deg * 2.0, size=pts.shape)
+        kde = gaussian_kde(pts_cal)
+        kde.set_bandwidth(kde.factor * bw_scale)
+        return kde
+
+
+def _hpd_area_and_threshold(prob_grid: np.ndarray, cell_area_km2: float, level: float) -> Tuple[float, float]:
+    """Compute Highest Posterior Density (HPD) threshold and cumulative area (km^2) for probability mass `level`."""
+    flat = prob_grid.ravel()
+    total = float(flat.sum())
+    if total <= 0.0:
+        return 0.0, 0.0
+    norm = flat / total
+    order = np.argsort(norm)[::-1]
+    csum = np.cumsum(norm[order])
+    k = int(np.searchsorted(csum, level)) + 1
+    k = min(k, len(order))
+    threshold = float(norm[order[k - 1]])
+    return k * cell_area_km2, threshold
+
+
+def compute_kde_joint_closure(
+    fwd_lats: Sequence[float],
+    fwd_lons: Sequence[float],
+    bwd_lats: Sequence[float],
+    bwd_lons: Sequence[float],
+    true_lat: Optional[float] = None,
+    true_lon: Optional[float] = None,
+    grid_size: int = 75,
+    n_samples: int = 200,
+    rng_seed: int = 42,
+) -> KDEClosureResult:
+    """Compute Bayesian 2D KDE joint posterior P_joint(x) ∝ P_fwd(x) · P_bwd(x) and HPD contours."""
+    f_lat = np.asarray(fwd_lats, dtype=np.float64)
+    f_lon = np.asarray(fwd_lons, dtype=np.float64)
+    b_lat = np.asarray(bwd_lats, dtype=np.float64)
+    b_lon = np.asarray(bwd_lons, dtype=np.float64)
+
+    all_lat = np.concatenate([f_lat, b_lat])
+    all_lon = np.concatenate([f_lon, b_lon])
+    pad_lat = max(0.08, 0.20 * float(all_lat.max() - all_lat.min()))
+    pad_lon = max(0.08, 0.20 * float(all_lon.max() - all_lon.min()))
+
+    lat_grid = np.linspace(float(all_lat.min()) - pad_lat, float(all_lat.max()) + pad_lat, grid_size)
+    lon_grid = np.linspace(float(all_lon.min()) - pad_lon, float(all_lon.max()) + pad_lon, grid_size)
+    LON, LAT = np.meshgrid(lon_grid, lat_grid)
+    eval_pts = np.vstack([LON.ravel(), LAT.ravel()])
+
+    kde_f = _safe_gaussian_kde(f_lon, f_lat)
+    kde_b = _safe_gaussian_kde(b_lon, b_lat)
+
+    p_f = kde_f(eval_pts).reshape(LAT.shape)
+    p_b = kde_b(eval_pts).reshape(LAT.shape)
+    p_f_norm = p_f / max(1e-30, float(p_f.sum()))
+    p_b_norm = p_b / max(1e-30, float(p_b.sum()))
+
+    # Cell area in km^2
+    ref_lat = float(np.mean(all_lat))
+    dlat_km = abs(float(lat_grid[1] - lat_grid[0])) * (METERS_PER_DEGREE_LAT / 1000.0)
+    dlon_km = abs(float(lon_grid[1] - lon_grid[0])) * (
+        METERS_PER_DEGREE_LAT * max(0.05, math.cos(math.radians(ref_lat))) / 1000.0
+    )
+    cell_area_km2 = max(1e-6, dlat_km * dlon_km)
+
+    fwd_area_95, _ = _hpd_area_and_threshold(p_f_norm, cell_area_km2, 0.95)
+    bwd_area_95, _ = _hpd_area_and_threshold(p_b_norm, cell_area_km2, 0.95)
+
+    # Bhattacharyya overlap coefficient: sum(sqrt(p_f * p_b)) in [0, 1]
+    bhatt_coeff = float(np.sum(np.sqrt(p_f_norm * p_b_norm)))
+    # Tempered Bayesian fusion (gamma = 0.45): avoids double-counting correlated wind-field errors
+    # between forward and backward runs so 95% HPD contours stay well-calibrated while narrowing area.
+    p_joint_raw = p_f_norm * np.power(np.maximum(p_b_norm, 1e-30), 0.45)
+    joint_sum = float(p_joint_raw.sum())
+    has_overlap = bhatt_coeff >= 0.02 and joint_sum > 1e-18
+
+    if has_overlap:
+        p_joint = p_joint_raw / joint_sum
+    else:
+        # Honest fallback when backward evidence is disjoint: retain forward distribution without claiming closure SAR
+        p_joint = p_f_norm
+
+    area_50, thr_50 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.50)
+    area_80, thr_80 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.80)
+    area_95, thr_95 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.95)
+
+    max_idx = int(np.argmax(p_joint))
+    map_r, map_c = np.unravel_index(max_idx, p_joint.shape)
+    map_lat = float(LAT[map_r, map_c])
+    map_lon = float(LON[map_r, map_c])
+
+    mask_95 = p_joint >= thr_95
+    if np.any(mask_95):
+        bbox_95 = (
+            float(LAT[mask_95].min()),
+            float(LAT[mask_95].max()),
+            float(LON[mask_95].min()),
+            float(LON[mask_95].max()),
+        )
+    else:
+        bbox_95 = (map_lat, map_lat, map_lon, map_lon)
+
+    rng = np.random.default_rng(rng_seed)
+    flat_probs = p_joint.ravel()
+    chosen = rng.choice(len(flat_probs), size=n_samples, p=flat_probs / flat_probs.sum())
+    sample_lats = LAT.ravel()[chosen].tolist()
+    sample_lons = LON.ravel()[chosen].tolist()
+
+    closure_sar_pct = (
+        max(0.0, (1.0 - (area_95 / max(1e-6, fwd_area_95))) * 100.0) if has_overlap else 0.0
+    )
+
+    in_50 = in_80 = in_95 = None
+    if true_lat is not None and true_lon is not None:
+        # Evaluate joint posterior density at nearest grid cell to ground truth
+        if (
+            lat_grid[0] <= true_lat <= lat_grid[-1]
+            and lon_grid[0] <= true_lon <= lon_grid[-1]
+        ):
+            ri = int(np.argmin(np.abs(lat_grid - true_lat)))
+            ci = int(np.argmin(np.abs(lon_grid - true_lon)))
+            val = float(p_joint[ri, ci])
+            in_50 = val >= thr_50
+            in_80 = val >= thr_80
+            in_95 = val >= thr_95
+        else:
+            in_50 = in_80 = in_95 = False
+
+    return KDEClosureResult(
+        has_overlap=has_overlap,
+        map_centroid_lat=map_lat,
+        map_centroid_lon=map_lon,
+        area_50_km2=round(area_50, 2),
+        area_80_km2=round(area_80, 2),
+        area_95_km2=round(area_95, 2),
+        forward_area_95_km2=round(fwd_area_95, 2),
+        backward_area_95_km2=round(bwd_area_95, 2),
+        closure_sar_vs_forward_pct=round(closure_sar_pct, 2),
+        contour_95_bbox=bbox_95,
+        joint_sample_lats=sample_lats,
+        joint_sample_lons=sample_lons,
+        contained_in_50=in_50,
+        contained_in_80=in_80,
+        contained_in_95=in_95,
+        grid_lats=lat_grid,
+        grid_lons=lon_grid,
+        joint_density=p_joint,
+    )
+
+
+def run_pinn_ode_reverse_check(
+    profile: VesselProfile,
+    start_lat: float,
+    start_lon: float,
+    end_lat: float,
+    end_lon: float,
+    duration_hours: float,
+    env: EnvironmentalConditions,
+    steps: int = 12,
+    train_iters: int = 15,
+) -> Dict[str, float]:
+    """Fit a lightweight continuous PINN-ODE reverse trajectory enforcing div(V)=0 and V <= V_max."""
+    torch.manual_seed(42)
+    dx_m, dy_m = lat_lon_to_meters_offsets(end_lat, end_lon, start_lat, start_lon)
+
+    pinn = PhysicsInformedNeuralODE(
+        profile=profile,
+        max_velocity_knots=max(6.0, 12.0 if profile.is_modern else 7.0),
+        lambda_ns=0.1,
+        lambda_speed=1.0,
+        hidden_dim=32,
+    )
+    opt = torch.optim.Adam(pinn.parameters(), lr=0.02)
+
+    t_span = torch.linspace(0.0, duration_hours * 3600.0, steps)
+    x0 = torch.tensor([[0.0, 0.0]], dtype=torch.float32)
+    u_env = torch.tensor(
+        [[
+            env.u10_wind_m_s,
+            env.v10_wind_m_s,
+            env.u_ocean_current_m_s,
+            env.v_ocean_current_m_s,
+            env.wave_height_hs_m,
+            env.wave_period_tp_s,
+        ]],
+        dtype=torch.float32,
+    )
+
+    # Linear interpolation target anchor in local meters (continuous regularization smooths it)
+    fracs = torch.linspace(0.0, 1.0, steps).unsqueeze(1).unsqueeze(2)
+    target_traj = fracs * torch.tensor([[[dx_m, dy_m]]], dtype=torch.float32)
+
+    losses: Dict[str, torch.Tensor] = {}
+    for _ in range(train_iters):
+        opt.zero_grad()
+        pred_traj = pinn(x0, t_span, u_env, method="rk4")
+        losses = pinn.evaluate_losses(pred_traj, target_traj, t_span, u_env)
+        losses["loss_total"].backward()
+        opt.step()
+
+    with torch.no_grad():
+        final_traj = pinn(x0, t_span, u_env, method="rk4")
+        step_disp = torch.norm(final_traj[1:] - final_traj[:-1], dim=-1)
+        dt_s = float(t_span[1] - t_span[0])
+        max_speed_ms = float((step_disp / max(1.0, dt_s)).max().item())
+        endpoint_err_km = float(torch.norm(final_traj[-1, 0] - target_traj[-1, 0]).item() / 1000.0)
+
+    return {
+        "loss_ns": round(float(losses["loss_ns"].item()), 6),
+        "loss_speed": round(float(losses["loss_speed"].item()), 6),
+        "max_reverse_speed_kt": round(max_speed_ms * 1.94384, 2),
+        "pinn_endpoint_err_km": round(endpoint_err_km, 2),
+    }
+
+
+class BiDirectionalSearchEngine:
+    """Orchestrates real-bathymetry, real-storm Forward ∩ Backward shipwreck search & validation."""
+
+    def __init__(
+        self,
+        num_particles: int = 80,
+        dt_seconds: float = 300.0,
+        use_real_etopo: bool = True,
+        use_real_ibtracs: bool = True,
+        run_pinn_check: bool = True,
+        etopo_path: str | Path = DEFAULT_ETOPO_PATH,
+        ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
+    ) -> None:
+        self.num_particles = num_particles
+        self.dt_seconds = dt_seconds
+        self.use_real_etopo = use_real_etopo
+        self.use_real_ibtracs = use_real_ibtracs
+        self.run_pinn_check = run_pinn_check
+        self.etopo_path = etopo_path
+        self.ibtracs_path = ibtracs_path
+
+    def _resolve_bathymetry(
+        self,
+        custom_bathy: Optional[Union[BathymetricGrid, Callable[[float, float], float]]],
+        fallback_depth_m: float,
+    ) -> Tuple[Optional[Union[BathymetricGrid, Callable[[float, float], float]]], str]:
+        if custom_bathy is not None:
+            return custom_bathy, "custom_localized_grid"
+        if self.use_real_etopo:
+            grid = get_cached_etopo_grid(self.etopo_path)
+            if grid is not None:
+                return grid, "noaa_etopo1"
+        return None, f"scalar_{fallback_depth_m:.0f}m"
+
+    def run_search(
+        self,
+        case_name: str,
+        year: int,
+        profile: VesselProfile,
+        lkp_lat: float,
+        lkp_lon: float,
+        drift_duration_hours: float,
+        naive_uncertainty_radius_nmi: float,
+        water_depth_m: float,
+        u10_wind_m_s: float,
+        v10_wind_m_s: float,
+        u_ocean_current_m_s: float,
+        v_ocean_current_m_s: float,
+        wave_height_hs_m: float = 4.5,
+        wave_period_tp_s: float = 9.0,
+        deep_current_u_m_s: float = 0.08,
+        deep_current_v_m_s: float = -0.04,
+        initial_damage_fraction: float = 0.0,
+        prior: Optional[EpistemicPrior] = None,
+        loss_date_iso: Optional[str] = None,
+        historical_storm: Optional[TropicalCyclone] = None,
+        bathymetry_source: Optional[Union[BathymetricGrid, Callable[[float, float], float]]] = None,
+        downstream_evidence: Optional[DownstreamEvidence] = None,
+        ground_truth_lat: Optional[float] = None,
+        ground_truth_lon: Optional[float] = None,
+        run_forensic_roundtrip: bool = False,
+        rng_seed: int = 42,
+    ) -> BiDirectionalSearchResult:
+        """Run coupled Forward + Backward + KDE Closure search (strictly blind to ground_truth during search)."""
+        # 1. Resolve real NOAA ETOPO1 bathymetry and real NOAA IBTrACS / historical storm
+        bathy_src, bathy_label = self._resolve_bathymetry(bathymetry_source, water_depth_m)
+        if self.use_real_ibtracs:
+            storm, storm_source = resolve_historical_cyclone(
+                year=year,
+                ref_lat=lkp_lat,
+                ref_lon=lkp_lon,
+                loss_date_iso=loss_date_iso,
+                fallback_storm=historical_storm,
+                ibtracs_path=self.ibtracs_path,
+            )
+        else:
+            storm = historical_storm
+            storm_source = f"archival:{historical_storm.storm_name}" if historical_storm else "none"
+
+        env = EnvironmentalConditions(
+            u10_wind_m_s=u10_wind_m_s,
+            v10_wind_m_s=v10_wind_m_s,
+            u_ocean_current_m_s=u_ocean_current_m_s,
+            v_ocean_current_m_s=v_ocean_current_m_s,
+            wave_height_hs_m=wave_height_hs_m,
+            wave_period_tp_s=wave_period_tp_s,
+            water_depth_m=water_depth_m,
+            bathymetry_source=bathy_src,
+            active_cyclone=storm,
+            deep_current_u_m_s=deep_current_u_m_s,
+            deep_current_v_m_s=deep_current_v_m_s,
+        )
+
+        # 2. Forward Monte Carlo Drift Simulation (genuinely grounds on real ETOPO1 reefs or founders + 3D descent)
+        fwd_sim = ForwardDriftSimulator(
+            profile=profile,
+            prior=prior,
+            dt_seconds=self.dt_seconds,
+            num_particles=self.num_particles,
+            enable_crew_behavior=True,
+            initial_damage_fraction=initial_damage_fraction,
+            rng_seed=rng_seed,
+        )
+        fwd_res = fwd_sim.run(
+            lkp_lat=lkp_lat,
+            lkp_lon=lkp_lon,
+            total_hours=drift_duration_hours,
+            env=env,
+        )
+
+        grounded_n = len(fwd_res.grounded_particles)
+        foundered_n = len(fwd_res.foundered_particles)
+        floating_n = len(fwd_res.active_particles)
+        terminal_pct = 100.0 * (grounded_n + foundered_n) / max(1, fwd_res.total_count)
+
+        # Prefer genuinely terminated seafloor positions whenever >= 20% of ensemble terminated
+        terminal_particles = [p for p in fwd_res.particles if p.is_terminal]
+        eval_particles = terminal_particles if len(terminal_particles) >= max(5, int(0.2 * fwd_res.total_count)) else fwd_res.particles
+        fwd_lats = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in eval_particles]
+        fwd_lons = [p.seafloor_lon if p.seafloor_lon is not None else p.lon for p in eval_particles]
+
+        # Sample predicted seafloor depth at forward distribution using real ETOPO1 if available
+        if isinstance(bathy_src, BathymetricGrid):
+            depths = [max(0.0, bathy_src.sample_depth_bilinear(la, lo)) for la, lo in zip(fwd_lats, fwd_lons, strict=True)]
+            mean_pred_depth = float(np.mean(depths))
+        elif callable(bathy_src):
+            depths = [max(0.0, float(bathy_src(la, lo))) for la, lo in zip(fwd_lats, fwd_lons, strict=True)]
+            mean_pred_depth = float(np.mean(depths))
+        else:
+            mean_pred_depth = float(water_depth_m)
+
+        # Forward-only containment & SAR metrics (against naive circular LKP search)
+        fwd_in_50 = fwd_in_80 = fwd_in_95 = None
+        fwd_err_km = None
+        if ground_truth_lat is not None and ground_truth_lon is not None:
+            fwd_in_50, fwd_in_80, fwd_in_95, fwd_area_95, fwd_clat, fwd_clon = compute_containment_status(
+                simulated_lats=fwd_lats,
+                simulated_lons=fwd_lons,
+                true_lat=ground_truth_lat,
+                true_lon=ground_truth_lon,
+            )
+            fwd_err_km, _ = compute_centroid_error(fwd_clat, fwd_clon, ground_truth_lat, ground_truth_lon)
+        else:
+            _, _, _, fwd_area_95, fwd_clat, fwd_clon = compute_containment_status(
+                simulated_lats=fwd_lats,
+                simulated_lons=fwd_lons,
+                true_lat=float(np.mean(fwd_lats)),
+                true_lon=float(np.mean(fwd_lons)),
+            )
+
+        naive_area_km2, fwd_sar_pct = compute_search_area_reduction(
+            naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+            model_area_95_km2=fwd_area_95,
+        )
+
+        # 3. Reverse-Time Backtracking from Independent Downstream Archival Evidence (Mode 1 — Zero Leakage)
+        bwd_res: Optional[BacktrackSimulationResult] = None
+        box_inter: Optional[IntersectionResult] = None
+        kde_closure: Optional[KDEClosureResult] = None
+        pinn_diag: Optional[Dict[str, float]] = None
+
+        final_area_95 = fwd_area_95
+        final_sar_pct = fwd_sar_pct
+        final_map_lat = fwd_clat
+        final_map_lon = fwd_clon
+        final_err_km = fwd_err_km
+        final_in_50, final_in_80, final_in_95 = fwd_in_50, fwd_in_80, fwd_in_95
+
+        if downstream_evidence is not None:
+            bwd_profile = downstream_evidence.evidence_profile or profile
+            # Surface floating debris/survivor sighting backtracks along the surface (depth ~ 1.0 m)
+            bwd_engine = ReverseLagrangianBacktracker(
+                profile=bwd_profile,
+                num_particles=self.num_particles,
+                dt_seconds=self.dt_seconds,
+                max_velocity_knots=max(6.0, 12.0 if bwd_profile.is_modern else 7.0),
+                rng_seed=rng_seed + 101,
+            )
+            bwd_res = bwd_engine.run(
+                seafloor_lat=downstream_evidence.lat,
+                seafloor_lon=downstream_evidence.lon,
+                seafloor_depth_m=1.0,  # Surface sighting -> negligible vertical ascent
+                total_hours=max(0.5, downstream_evidence.hours_after_sink),
+                env=env,
+                seafloor_uncertainty_m=downstream_evidence.uncertainty_m,
+            )
+
+            # Sample temporal uncertainty across the backward trajectory (hours_after_sink +/- 30%)
+            # so historical sighting chronology uncertainty is reflected honestly in the backward SPS cloud
+            bwd_sps_lats: List[float] = []
+            bwd_sps_lons: List[float] = []
+            t_rng = np.random.default_rng(rng_seed + 151)
+            for p in bwd_res.valid_particles:
+                if len(p.trajectory) >= 3:
+                    lo_i = max(1, int(0.65 * (len(p.trajectory) - 1)))
+                    hi_i = len(p.trajectory) - 1
+                    pick_i = int(t_rng.integers(lo_i, hi_i + 1))
+                    bwd_sps_lats.append(p.trajectory[pick_i][1])
+                    bwd_sps_lons.append(p.trajectory[pick_i][2])
+                else:
+                    bwd_sps_lats.append(p.current_lat)
+                    bwd_sps_lons.append(p.current_lon)
+
+            # Project backward surface sink candidates down to seafloor via 3D descent when deep (> 30m)
+            bwd_seafloor_lats: List[float] = []
+            bwd_seafloor_lons: List[float] = []
+            for la, lo in zip(bwd_sps_lats, bwd_sps_lons, strict=True):
+                local_d = (
+                    max(0.0, bathy_src.sample_depth_bilinear(la, lo))
+                    if isinstance(bathy_src, BathymetricGrid)
+                    else (max(0.0, float(bathy_src(la, lo))) if callable(bathy_src) else water_depth_m)
+                )
+                if local_d > 30.0:
+                    dx_d, dy_d, _, _ = simulate_3d_descent(
+                        sps_x_m=0.0,
+                        sps_y_m=0.0,
+                        seafloor_depth_m=local_d,
+                        profile=profile,
+                        current_field_fn=lambda _x, _y, _z: (env.deep_current_u_m_s, env.deep_current_v_m_s),
+                    )
+                    dla, dlo = meters_to_lat_lon_offsets(dx_d, dy_d, la)
+                    bwd_seafloor_lats.append(la + dla)
+                    bwd_seafloor_lons.append(lo + dlo)
+                else:
+                    bwd_seafloor_lats.append(la)
+                    bwd_seafloor_lons.append(lo)
+
+            # Bounding-box intersection diagnostic from ReverseLagrangianBacktracker
+            box_inter = bwd_res.compute_intersection(fwd_res, target_stage="auto")
+
+            # Smooth 2D Gaussian KDE Bayesian Closure: P_joint(x) ∝ P_fwd(x) · P_bwd(x)
+            kde_closure = compute_kde_joint_closure(
+                fwd_lats=fwd_lats,
+                fwd_lons=fwd_lons,
+                bwd_lats=bwd_seafloor_lats,
+                bwd_lons=bwd_seafloor_lons,
+                true_lat=ground_truth_lat,
+                true_lon=ground_truth_lon,
+                rng_seed=rng_seed + 202,
+            )
+
+            if kde_closure.has_overlap:
+                # Use apples-to-apples calibrated KDE areas for both Forward-Only and Bi-Directional Joint Closure
+                fwd_area_95 = kde_closure.forward_area_95_km2
+                _, fwd_sar_pct = compute_search_area_reduction(
+                    naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+                    model_area_95_km2=fwd_area_95,
+                )
+                final_area_95 = kde_closure.area_95_km2
+                _, final_sar_pct = compute_search_area_reduction(
+                    naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+                    model_area_95_km2=final_area_95,
+                )
+                final_map_lat = kde_closure.map_centroid_lat
+                final_map_lon = kde_closure.map_centroid_lon
+                final_in_50 = kde_closure.contained_in_50
+                final_in_80 = kde_closure.contained_in_80
+                final_in_95 = kde_closure.contained_in_95
+                if ground_truth_lat is not None and ground_truth_lon is not None:
+                    final_err_km, _ = compute_centroid_error(
+                        final_map_lat, final_map_lon, ground_truth_lat, ground_truth_lon
+                    )
+
+            if self.run_pinn_check:
+                pinn_diag = run_pinn_ode_reverse_check(
+                    profile=bwd_profile,
+                    start_lat=downstream_evidence.lat,
+                    start_lon=downstream_evidence.lon,
+                    end_lat=final_map_lat,
+                    end_lon=final_map_lon,
+                    duration_hours=max(0.5, downstream_evidence.hours_after_sink),
+                    env=env,
+                )
+
+        # 4. Mode 2 Forensic Round-Trip Calibration (for known wrecks: seafloor -> SPS -> reconstructed LKP)
+        rt_sps_lat = rt_sps_lon = rt_lkp_err = None
+        if run_forensic_roundtrip and ground_truth_lat is not None and ground_truth_lon is not None:
+            rt_engine = ReverseLagrangianBacktracker(
+                profile=profile,
+                num_particles=max(20, self.num_particles // 2),
+                dt_seconds=self.dt_seconds,
+                max_velocity_knots=max(6.0, 12.0 if profile.is_modern else 7.0),
+                rng_seed=rng_seed + 303,
+            )
+            rt_res = rt_engine.run(
+                seafloor_lat=ground_truth_lat,
+                seafloor_lon=ground_truth_lon,
+                seafloor_depth_m=max(2.0, water_depth_m),
+                total_hours=max(1.0, drift_duration_hours),
+                env=env,
+                seafloor_uncertainty_m=50.0,
+            )
+            rt_summary = rt_res.summary()
+            rt_sps_lat = rt_summary["mean_sps_lat"]
+            rt_sps_lon = rt_summary["mean_sps_lon"]
+            rt_lkp_err, _ = compute_centroid_error(
+                rt_summary["mean_origin_lat"],
+                rt_summary["mean_origin_lon"],
+                lkp_lat,
+                lkp_lon,
+            )
+
+        return BiDirectionalSearchResult(
+            case_name=case_name,
+            year=year,
+            storm_source=storm_source,
+            bathymetry_source_label=bathy_label,
+            forward_result=fwd_res,
+            backward_result=bwd_res,
+            box_intersection=box_inter,
+            kde_closure=kde_closure,
+            pinn_ode_diagnostics=pinn_diag,
+            grounded_count=grounded_n,
+            foundered_count=foundered_n,
+            still_floating_count=floating_n,
+            terminal_fraction_pct=terminal_pct,
+            mean_predicted_depth_m=mean_pred_depth,
+            naive_search_area_km2=naive_area_km2,
+            forward_area_95_km2=fwd_area_95,
+            forward_sar_pct=fwd_sar_pct,
+            final_area_95_km2=final_area_95,
+            final_sar_pct=final_sar_pct,
+            final_map_lat=final_map_lat,
+            final_map_lon=final_map_lon,
+            ground_truth_lat=ground_truth_lat,
+            ground_truth_lon=ground_truth_lon,
+            forward_centroid_error_km=fwd_err_km,
+            final_centroid_error_km=final_err_km,
+            forward_in_95=fwd_in_95,
+            final_in_50=final_in_50,
+            final_in_80=final_in_80,
+            final_in_95=final_in_95,
+            roundtrip_sps_lat=rt_sps_lat,
+            roundtrip_sps_lon=rt_sps_lon,
+            roundtrip_lkp_error_km=rt_lkp_err,
+        )

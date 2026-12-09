@@ -58,10 +58,8 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 
-# Internal Working Blueprints & Planning Trackers
-PLAN.md
-summary.md
-*summary.md
+# Local working notes
+notes/
 
 # Common Geospatial & Weather Grid Formats
 *.nc

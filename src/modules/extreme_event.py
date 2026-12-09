@@ -5,6 +5,7 @@ import math
 from typing import Tuple
 
 from src.modules.current import coriolis_parameter, RHO_AIR
+from src.utils.geo import haversine_bearing_deg, haversine_distance_m
 
 # Earth radius in kilometers
 EARTH_RADIUS_KM = 6371.0
@@ -24,25 +25,10 @@ def haversine_distance_and_bearing(
     Returns:
         Tuple of (distance_km, bearing_deg_clockwise_from_north).
     """
-    phi1 = math.radians(lat1_deg)
-    phi2 = math.radians(lat2_deg)
-    delta_phi = math.radians(lat2_deg - lat1_deg)
-    delta_lambda = math.radians(lon2_deg - lon1_deg)
-
-    # Haversine formula for distance
-    a = (
-        math.sin(delta_phi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * (math.sin(delta_lambda / 2.0) ** 2)
-    )
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
-    distance_km = EARTH_RADIUS_KM * c
-
-    # Initial bearing
-    y = math.sin(delta_lambda) * math.cos(phi2)
-    x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(delta_lambda)
-    bearing_rad = math.atan2(y, x)
-    bearing_deg = (math.degrees(bearing_rad) + 360.0) % 360.0
-
+    distance_km = haversine_distance_m(
+        lat1_deg, lon1_deg, lat2_deg, lon2_deg, earth_radius_m=EARTH_RADIUS_KM * 1000.0
+    ) / 1000.0
+    bearing_deg = haversine_bearing_deg(lat1_deg, lon1_deg, lat2_deg, lon2_deg)
     return distance_km, bearing_deg
 
 
@@ -124,11 +110,11 @@ class TropicalCyclone:
         v_rotational = math.sqrt(max(0.0, term1 + term2)) - (r_meters * f / 2.0)
 
         # 3. Wind direction:
-        # In Northern Hemisphere, cyclonic flow is counter-clockwise around eye.
-        # Tangential heading is (bearing_eye_to_pt - 90 deg).
-        # Adding boundary layer inflow towards the eye (-inflow_angle_deg).
-        tangential_deg = (bearing_eye_to_pt - 90.0) % 360.0
-        inflow_deg = (tangential_deg - self.inflow_angle_deg) % 360.0
+        # Northern Hemisphere (eye_lat >= 0): counter-clockwise cyclonic flow (-90°, inward -inflow).
+        # Southern Hemisphere (eye_lat < 0): clockwise cyclonic flow (+90°, inward +inflow).
+        hemi_sign = -1.0 if self.eye_lat >= 0.0 else 1.0
+        tangential_deg = (bearing_eye_to_pt + hemi_sign * 90.0) % 360.0
+        inflow_deg = (tangential_deg + hemi_sign * self.inflow_angle_deg) % 360.0
         inflow_rad = math.radians(inflow_deg)
 
         u_rot = v_rotational * math.sin(inflow_rad)

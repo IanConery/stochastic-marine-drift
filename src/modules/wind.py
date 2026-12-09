@@ -158,16 +158,16 @@ def perturb_wind_vector(
     # 1. Decompose into baseline speed and direction
     base_speed, base_dir = wind_speed_and_direction(u10, v10)
     if base_speed == 0.0:
-        return 0.0, 0.0
+        u_synoptic, v_synoptic = 0.0, 0.0
+    else:
+        # 2. Apply Weibull turbulence to speed and Gaussian noise to direction
+        turb_speed = sample_weibull_turbulence(
+            base_speed, weibull_shape=weibull_shape, turbulence_intensity=turbulence_intensity, rng=gen
+        )
+        dir_offset = gen.normal(loc=0.0, scale=direction_noise_std_deg)
+        turb_dir = (base_dir + dir_offset) % 360.0
 
-    # 2. Apply Weibull turbulence to speed and Gaussian noise to direction
-    turb_speed = sample_weibull_turbulence(
-        base_speed, weibull_shape=weibull_shape, turbulence_intensity=turbulence_intensity, rng=gen
-    )
-    dir_offset = gen.normal(loc=0.0, scale=direction_noise_std_deg)
-    turb_dir = (base_dir + dir_offset) % 360.0
-
-    u_synoptic, v_synoptic = wind_components_from_speed_dir(turb_speed, turb_dir)
+        u_synoptic, v_synoptic = wind_components_from_speed_dir(turb_speed, turb_dir)
 
     # 3. Add coastal diurnal land-sea breeze if coastal parameters provided
     if (

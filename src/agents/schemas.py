@@ -1,12 +1,12 @@
 """Pydantic data schemas for archival text extraction, epistemic priors, and judge evaluations."""
 
-import math
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, List, Literal, Optional, Tuple
 import numpy as np
 from pydantic import BaseModel, Field
 
 from src.profiles.presets import profile_from_masts_and_rig
 from src.profiles.vessel_class import RigType, VesselProfile
+from src.utils.geo import meters_to_lat_lon_offsets
 
 # Conversion constant: 1 nautical mile in meters
 METERS_PER_NAUTICAL_MILE = 1852.0
@@ -119,10 +119,8 @@ class EpistemicPrior(BaseModel):
         dx_m = float(gen.normal(loc=0.0, scale=std_meters))
         dy_m = float(gen.normal(loc=0.0, scale=std_meters))
 
-        # Convert meter offsets to delta degrees
-        d_lat = dy_m / 111139.0
-        cos_lat = max(0.01, math.cos(math.radians(lkp_lat)))
-        d_lon = dx_m / (111139.0 * cos_lat)
+        # Convert meter offsets to delta degrees using shared geo utility
+        d_lat, d_lon = meters_to_lat_lon_offsets(dx_m, dy_m, lkp_lat)
 
         return lkp_lat + d_lat, lkp_lon + d_lon
 

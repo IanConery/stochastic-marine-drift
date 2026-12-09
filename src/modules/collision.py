@@ -1,7 +1,6 @@
 """Bathymetric collision and reef grounding filter for maritime drift particles."""
 
 from dataclasses import dataclass
-import math
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 import numpy as np
 
@@ -67,6 +66,12 @@ class BathymetricGrid:
     depth_matrix_m: np.ndarray
 
     def __post_init__(self) -> None:
+        if len(self.lats) < 2 or len(self.lons) < 2:
+            raise ValueError(
+                f"BathymetricGrid requires at least 2 lat and 2 lon points, got ({len(self.lats)}, {len(self.lons)})"
+            )
+        if not np.all(np.diff(self.lats) > 0) or not np.all(np.diff(self.lons) > 0):
+            raise ValueError("lats and lons must be strictly ascending.")
         if self.depth_matrix_m.shape != (len(self.lats), len(self.lons)):
             raise ValueError(
                 f"depth_matrix_m shape {self.depth_matrix_m.shape} must match "

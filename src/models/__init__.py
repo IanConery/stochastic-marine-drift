@@ -1,97 +1,69 @@
-"""Core simulation engines, forward drift models, inverse backtrackers, neural ODEs, survival models, convoy GNNs, post-depositional models, and validation benchmarks."""
+"""Core simulation engines, forward drift models, inverse backtrackers, neural ODEs, survival models, convoy GNNs, post-depositional models, and validation benchmarks.
 
-from src.models.backtrack import (
-    BacktrackParticle,
-    BacktrackSimulationResult,
-    IntersectionResult,
-    ReverseLagrangianBacktracker,
-)
-from src.models.convoy_gnn import (
-    ConvoyBreakdownGNN,
-    ConvoyCohesionEvaluator,
-    load_convoy_network,
-    train_convoy_gnn,
-)
-from src.models.debris_field import (
-    DebrisField,
-    estimate_debris_field,
-    generate_confidence_ellipse_points,
-    meters_to_lat_lon_offsets,
-)
-from src.models.forward_drift import (
-    DriftParticle,
-    EnvironmentalConditions,
-    ForwardDriftSimulator,
-    ForwardSimulationResult,
-    ParticleState,
-)
-from src.models.foundering import (
-    BayesianPartialPooler,
-    DynamicFounderingModel,
-    FounderingObservation,
-    SyntheticCohortGenerator,
-    train_and_save_default_model,
-)
-from src.models.neural_ode import (
-    ContinuousODESolver,
-    PhysicsInformedNeuralODE,
-    ReverseDriftVectorField,
-)
-from src.models.post_depositional import (
-    PostDepositionalDispersalModel,
-    PostDepositionalSiteState,
-    StormImpactEvent,
-    compute_bottom_orbital_velocity,
-    solve_wave_wavenumber,
-)
-from src.models.validation import (
-    HISTORICAL_BENCHMARKS,
-    CaseBenchmarkResult,
-    HistoricalBenchmarkRunner,
-    HistoricalWreckTarget,
-)
+Uses lazy attribute loading so importing lightweight physics/survival submodules does not
+require optional heavy dependencies such as ``torch_geometric`` unless explicitly accessed.
+"""
 
-__all__ = [
+from importlib import import_module
+from typing import Any
+
+_EXPORTS: dict[str, tuple[str, str]] = {
     # Debris field
-    "DebrisField",
-    "estimate_debris_field",
-    "generate_confidence_ellipse_points",
-    "meters_to_lat_lon_offsets",
+    "DebrisField": ("src.models.debris_field", "DebrisField"),
+    "estimate_debris_field": ("src.models.debris_field", "estimate_debris_field"),
+    "generate_confidence_ellipse_points": ("src.models.debris_field", "generate_confidence_ellipse_points"),
+    "meters_to_lat_lon_offsets": ("src.models.debris_field", "meters_to_lat_lon_offsets"),
     # Forward drift
-    "ParticleState",
-    "DriftParticle",
-    "EnvironmentalConditions",
-    "ForwardSimulationResult",
-    "ForwardDriftSimulator",
+    "ParticleState": ("src.models.forward_drift", "ParticleState"),
+    "DriftParticle": ("src.models.forward_drift", "DriftParticle"),
+    "EnvironmentalConditions": ("src.models.forward_drift", "EnvironmentalConditions"),
+    "ForwardSimulationResult": ("src.models.forward_drift", "ForwardSimulationResult"),
+    "ForwardDriftSimulator": ("src.models.forward_drift", "ForwardDriftSimulator"),
     # Backtrack
-    "BacktrackParticle",
-    "BacktrackSimulationResult",
-    "IntersectionResult",
-    "ReverseLagrangianBacktracker",
+    "BacktrackParticle": ("src.models.backtrack", "BacktrackParticle"),
+    "BacktrackSimulationResult": ("src.models.backtrack", "BacktrackSimulationResult"),
+    "IntersectionResult": ("src.models.backtrack", "IntersectionResult"),
+    "ReverseLagrangianBacktracker": ("src.models.backtrack", "ReverseLagrangianBacktracker"),
     # Neural ODE
-    "ReverseDriftVectorField",
-    "ContinuousODESolver",
-    "PhysicsInformedNeuralODE",
+    "ReverseDriftVectorField": ("src.models.neural_ode", "ReverseDriftVectorField"),
+    "ContinuousODESolver": ("src.models.neural_ode", "ContinuousODESolver"),
+    "PhysicsInformedNeuralODE": ("src.models.neural_ode", "PhysicsInformedNeuralODE"),
     # Survival & Foundering
-    "BayesianPartialPooler",
-    "DynamicFounderingModel",
-    "FounderingObservation",
-    "SyntheticCohortGenerator",
-    "train_and_save_default_model",
+    "BayesianPartialPooler": ("src.models.foundering", "BayesianPartialPooler"),
+    "DynamicFounderingModel": ("src.models.foundering", "DynamicFounderingModel"),
+    "FounderingObservation": ("src.models.foundering", "FounderingObservation"),
+    "SyntheticCohortGenerator": ("src.models.foundering", "SyntheticCohortGenerator"),
+    "train_and_save_default_model": ("src.models.foundering", "train_and_save_default_model"),
     # Convoy GNN
-    "ConvoyBreakdownGNN",
-    "ConvoyCohesionEvaluator",
-    "load_convoy_network",
-    "train_convoy_gnn",
+    "ConvoyBreakdownGNN": ("src.models.convoy_gnn", "ConvoyBreakdownGNN"),
+    "ConvoyCohesionEvaluator": ("src.models.convoy_gnn", "ConvoyCohesionEvaluator"),
+    "load_convoy_network": ("src.models.convoy_gnn", "load_convoy_network"),
+    "train_convoy_gnn": ("src.models.convoy_gnn", "train_convoy_gnn"),
     # Post-Depositional Dispersal
-    "PostDepositionalDispersalModel",
-    "PostDepositionalSiteState",
-    "StormImpactEvent",
-    "compute_bottom_orbital_velocity",
-    "solve_wave_wavenumber",
+    "PostDepositionalDispersalModel": ("src.models.post_depositional", "PostDepositionalDispersalModel"),
+    "PostDepositionalSiteState": ("src.models.post_depositional", "PostDepositionalSiteState"),
+    "StormImpactEvent": ("src.models.post_depositional", "StormImpactEvent"),
+    "compute_bottom_orbital_velocity": ("src.models.post_depositional", "compute_bottom_orbital_velocity"),
+    "solve_wave_wavenumber": ("src.models.post_depositional", "solve_wave_wavenumber"),
     # Validation & Benchmarks
-    "HISTORICAL_BENCHMARKS",
-    "HistoricalWreckTarget",
-    "HistoricalBenchmarkRunner",
-    "CaseBenchmarkResult",
-]
+    "HISTORICAL_BENCHMARKS": ("src.models.validation", "HISTORICAL_BENCHMARKS"),
+    "HistoricalWreckTarget": ("src.models.validation", "HistoricalWreckTarget"),
+    "HistoricalBenchmarkRunner": ("src.models.validation", "HistoricalBenchmarkRunner"),
+    "CaseBenchmarkResult": ("src.models.validation", "CaseBenchmarkResult"),
+    # Retraining Pipeline
+    "RetrainingMetrics": ("src.models.retrain_pipeline", "RetrainingMetrics"),
+    "extract_features_from_corpus": ("src.models.retrain_pipeline", "extract_features_from_corpus"),
+    "map_archetype_to_profile": ("src.models.retrain_pipeline", "map_archetype_to_profile"),
+    "retrain_models": ("src.models.retrain_pipeline", "retrain_models"),
+    "run_backtrack_for_training_wrecks": ("src.models.retrain_pipeline", "run_backtrack_for_training_wrecks"),
+}
+
+__all__ = list(_EXPORTS.keys())
+
+
+def __getattr__(name: str) -> Any:
+    if name in _EXPORTS:
+        module_name, attr_name = _EXPORTS[name]
+        module = import_module(module_name)
+        return getattr(module, attr_name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
