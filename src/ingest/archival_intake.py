@@ -8,7 +8,6 @@ Connects:
   5. Automatic NOAA ETOPO bathymetry & AOML monthly current lookup
 """
 
-import json
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -25,6 +24,11 @@ from src.ingest.dossier import (
     VesselDimensionsSpec,
     WreckCaseDossier,
 )
+from src.ingest.epistemic import calibrate_epistemic_prior
+from src.ingest.judge import evaluate_extraction_quality
+from src.ingest.parser import extract_coords_from_text, heuristic_text_parser, strip_llm_json
+from src.ingest.schemas import VesselExtractionRecord
+from src.profiles.vessel_class import RigType
 from src.modules.data_loaders import (
     DEFAULT_CURRENTS_PATH,
     DEFAULT_ETOPO_PATH,
@@ -34,6 +38,7 @@ from src.modules.data_loaders import (
     resolve_data_path,
 )
 from src.modules.gazetteer import geocode_archival_location
+from src.modules.reanalysis import HistoricalReanalysisProvider
 
 DEFAULT_CLEAN_WIKI_CSV = "data/processed/clean_shipwrecks.csv"
 
@@ -91,32 +96,57 @@ def _scale_dimensions_by_tonnage(spec: Dict[str, Any], tonnage: Optional[float])
     return out
 
 
+def _parse_month_from_iso(loss_date_iso: Optional[str]) -> Optional[int]:
+    """Extract 1..12 month from an ISO date string (YYYY-MM or YYYY-MM-DD)."""
+    if not loss_date_iso:
+        return None
+    m = re.match(r"^\s*\d{4}-(\d{1,2})(?:-\d{1,2})?", str(loss_date_iso))
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if 1 <= val <= 12 else None
+
+
 def _auto_fill_environment(
     lat: float,
     lon: float,
     cause: str = "",
     month: Optional[int] = None,
+    loss_date_iso: Optional[str] = None,
+    allow_reanalysis_network: bool = True,
 ) -> EnvironmentSpec:
-    """Populate realistic water depth, ocean current, and storm forcing from NOAA grids."""
+    """Populate realistic water depth, monthly ocean current, and historical reanalysis wind/wave forcing."""
     depth_m = 80.0
     et_path = resolve_best_bathymetry_path(DEFAULT_ETOPO_PATH)
     if et_path.exists():
         grid = load_etopo_bathymetry(et_path)
         depth_m = max(5.0, float(grid.sample_depth_bilinear(lat, lon)))
 
+    resolved_month = month if month is not None else _parse_month_from_iso(loss_date_iso)
     u_curr, v_curr = 0.20, 0.10
     curr_path = resolve_data_path(DEFAULT_CURRENTS_PATH)
     if curr_path.exists():
         cgrid = load_ocean_currents(curr_path)
-        u_curr, v_curr = cgrid.sample_velocity_bilinear(lat, lon, month=month, fallback=(0.20, 0.10))
+        u_curr, v_curr = cgrid.sample_velocity_bilinear(
+            lat, lon, month=resolved_month, fallback=(0.20, 0.10)
+        )
 
-    c_low = cause.lower()
-    if "hurricane" in c_low:
-        u10, v10, hs, tp = -14.0, 8.0, 7.5, 10.5
-    elif "storm" in c_low or "gale" in c_low:
-        u10, v10, hs, tp = -12.0, -5.0, 5.5, 9.0
+    snap = None
+    if loss_date_iso:
+        prov = HistoricalReanalysisProvider(allow_network=allow_reanalysis_network)
+        snap = prov.get_forcing(lat, lon, loss_date_iso)
+
+    if snap is not None:
+        u10, v10 = snap.u10_wind_m_s, snap.v10_wind_m_s
+        hs, tp = snap.wave_height_hs_m, snap.wave_period_tp_s
     else:
-        u10, v10, hs, tp = -6.5, -1.5, 3.0, 7.5
+        c_low = cause.lower()
+        if "hurricane" in c_low:
+            u10, v10, hs, tp = -14.0, 8.0, 7.5, 10.5
+        elif "storm" in c_low or "gale" in c_low:
+            u10, v10, hs, tp = -12.0, -5.0, 5.5, 9.0
+        else:
+            u10, v10, hs, tp = -6.5, -1.5, 3.0, 7.5
 
     return EnvironmentSpec(
         u10_wind_m_s=round(u10, 2),
@@ -132,6 +162,7 @@ def _auto_fill_environment(
 def draft_dossier_from_name(
     vessel_name: str,
     clean_csv: str | Path = DEFAULT_CLEAN_WIKI_CSV,
+    allow_reanalysis_network: bool = True,
 ) -> WreckCaseDossier:
     """Look up a vessel in the cleaned historical corpus and draft an auditable YAML dossier."""
     csv_path = resolve_data_path(clean_csv)
@@ -188,7 +219,14 @@ def draft_dossier_from_name(
 
     cause = "" if pd.isna(row.get("cause_of_loss")) else str(row["cause_of_loss"])
     loss_date_iso = str(row["loss_date"]) if pd.notna(row.get("loss_date")) else f"{year}-09-15"
-    env = _auto_fill_environment(lat, lon, cause=cause)
+    env = _auto_fill_environment(
+        lat,
+        lon,
+        cause=cause,
+        month=_parse_month_from_iso(loss_date_iso),
+        loss_date_iso=loss_date_iso,
+        allow_reanalysis_network=allow_reanalysis_network,
+    )
     quote = "" if pd.isna(row.get("evidence_quote")) else str(row["evidence_quote"])
     wiki_url = "" if pd.isna(row.get("wiki_url")) else str(row["wiki_url"])
 
@@ -224,23 +262,11 @@ def draft_dossier_from_name(
     )
 
 
-def _strip_llm_json(raw: str) -> Optional[Dict[str, Any]]:
-    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        return json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-
-
 def _query_local_llm_for_dossier(
     raw_text: str,
     base_url: str,
     model: str,
+    api_key: Optional[str] = None,
     timeout: float = 30.0,
 ) -> Optional[Dict[str, Any]]:
     prompt = (
@@ -254,6 +280,9 @@ def _query_local_llm_for_dossier(
         f"TEXT:\n{raw_text[:4500]}"
     )
     url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     payload = {
         "model": model,
         "messages": [
@@ -264,40 +293,16 @@ def _query_local_llm_for_dossier(
         "max_tokens": 512,
     }
     try:
-        resp = requests.post(url, json=payload, timeout=timeout)
+        resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
         if resp.status_code != 200:
             return None
         content = resp.json()["choices"][0]["message"]["content"]
-        return _strip_llm_json(content)
+        return strip_llm_json(content)
     except Exception:
         return None
 
 
-def _extract_coords_from_text(text: str) -> Optional[tuple[float, float]]:
-    # Decimal degrees with hemisphere: 24.55 N, 81.92 W
-    m_dec = re.search(
-        r"(\d{1,2}(?:\.\d+)?)\s*°?\s*([NS])[,;\s]+(\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])",
-        text,
-        re.I,
-    )
-    if m_dec:
-        la = float(m_dec.group(1)) * (1.0 if m_dec.group(2).upper() == "N" else -1.0)
-        lo = float(m_dec.group(3)) * (1.0 if m_dec.group(4).upper() == "E" else -1.0)
-        if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
-            return la, lo
-    # Degrees & minutes: 24° 31.7' N, 82° 15.1' W
-    m_dm = re.search(
-        r"(\d{1,2})\s*°\s*(\d{1,2}(?:\.\d+)?)\s*['′]?\s*([NS])[,;\s]+"
-        r"(\d{1,3})\s*°\s*(\d{1,2}(?:\.\d+)?)\s*['′]?\s*([EW])",
-        text,
-        re.I,
-    )
-    if m_dm:
-        la = (int(m_dm.group(1)) + float(m_dm.group(2)) / 60.0) * (1.0 if m_dm.group(3).upper() == "N" else -1.0)
-        lo = (int(m_dm.group(4)) + float(m_dm.group(5)) / 60.0) * (1.0 if m_dm.group(6).upper() == "E" else -1.0)
-        if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
-            return la, lo
-    return None
+_extract_coords_from_text = extract_coords_from_text
 
 
 def draft_dossier_from_text(
@@ -306,6 +311,8 @@ def draft_dossier_from_text(
     use_llm: bool = False,
     base_url: Optional[str] = None,
     model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    allow_reanalysis_network: bool = True,
 ) -> WreckCaseDossier:
     """Draft an inspectable YAML WreckCaseDossier from raw archival text via LLM or deterministic parser."""
     extracted: Optional[Dict[str, Any]] = None
@@ -314,57 +321,70 @@ def draft_dossier_from_text(
             raw_text=raw_text,
             base_url=base_url or settings.llm_host_url,
             model=model or settings.parser_model_name,
+            api_key=api_key if api_key is not None else settings.llm_api_key,
             timeout=settings.llm_timeout_seconds,
         )
 
     low = raw_text.lower()
+    heur_rec = heuristic_text_parser(raw_text)
     if extracted is None:
-        # Clean deterministic maritime extraction fallback
-        name_m = re.search(
-            r"\b((?:USS|HMS|SS|RMS|MV|USCGC)\s+[A-Z][A-Za-z0-9.\-']+(?:\s+[A-Z][A-Za-z0-9.\-']+){0,3})\b",
-            raw_text,
-        )
-        v_name = name_m.group(1).strip() if name_m else "Historical Vessel"
-        yr_m = re.search(r"\b(1[5-9]\d{2}|20[0-2]\d)\b", raw_text)
-        yr_val = int(yr_m.group(1)) if yr_m else 1850
-        is_mod = any(k in low for k in ("steam", "tanker", "collier", "container", "freighter", "steel", "diesel", "u-boat"))
-        ton_m = re.search(r"(\d[\d,]{1,6})\s*(?:gross\s+)?(?:tons|tonnes|grt|gt|dwt|toneladas)\b", low)
-        ton_val = float(ton_m.group(1).replace(",", "")) if ton_m else None
-        len_ft = re.search(r"(\d{2,3}(?:\.\d+)?)\s*(?:-|\s)?(?:ft|feet|foot)\s*(?:long|length)?\b", low)
-        len_m = round(float(len_ft.group(1)) * 0.3048, 1) if len_ft else None
-        draft_m = None
-        dr_m = re.search(r"(?:draft|draught)\s+(?:of\s+)?(\d{1,2}(?:\.\d+)?)\s*(ft|feet|foot|m|meters?)\b", low)
-        if not dr_m:
-            dr_m = re.search(r"(\d{1,2}(?:\.\d+)?)\s*(ft|feet|foot|m|meters?)\s+(?:draft|draught)\b", low)
-        if dr_m:
-            dv = float(dr_m.group(1))
-            draft_m = round(dv * 0.3048, 2) if dr_m.group(2).startswith("f") else round(dv, 2)
+        yr_val = heur_rec.wreck_year or 1850
+        len_m = heur_rec.length_m
+        if len_m is None:
+            len_ft = re.search(
+                r"(\d{2,3}(?:\.\d+)?)\s*(?:-|\s)?(?:ft|feet|foot)(?!\s*(?:draft|draught))\s*(?:long|length)?\b",
+                low,
+            )
+            if len_ft:
+                len_m = round(float(len_ft.group(1)) * 0.3048, 1)
 
-        coords = _extract_coords_from_text(raw_text)
         extracted = {
-            "vessel_name": v_name,
+            "vessel_name": heur_rec.vessel_name,
             "year": yr_val,
             "loss_date_iso": f"{yr_val}-09-15",
             "location_description": None,
-            "lkp_lat": coords[0] if coords else None,
-            "lkp_lon": coords[1] if coords else None,
+            "lkp_lat": heur_rec.lkp_lat,
+            "lkp_lon": heur_rec.lkp_lon,
             "length_m": len_m,
-            "displacement_tonnes": ton_val,
-            "draft_m": draft_m,
-            "is_modern": is_mod,
-            "mast_count": 0 if is_mod else (1 if "sloop" in low else (2 if ("brig" in low or "schooner" in low) else 3)),
-            "rig_type": "unmasted_power" if is_mod else ("fore_and_aft" if ("sloop" in low or "schooner" in low) else "square"),
-            "cause_of_loss": "hurricane" if "hurricane" in low else ("storm_gale" if ("gale" in low or "storm" in low) else "unknown"),
-            "credibility_tier": 1 if ("logbook" in low or "vdr" in low or "uscg" in low) else (2 if coords else 3),
+            "displacement_tonnes": heur_rec.tonnage,
+            "draft_m": heur_rec.draft_meters,
+            "is_modern": heur_rec.is_modern,
+            "mast_count": heur_rec.mast_count,
+            "rig_type": heur_rec.rig_type.value,
+            "cause_of_loss": (
+                "hurricane"
+                if "hurricane" in low
+                else ("storm_gale" if ("gale" in low or "storm" in low) else "unknown")
+            ),
+            "credibility_tier": None,
         }
 
-    v_name = str(extracted.get("vessel_name") or "Historical Vessel")
-    year = int(extracted["year"]) if extracted.get("year") else 1850
-    is_mod = bool(extracted.get("is_modern", False))
-    masts = int(extracted.get("mast_count", 0 if is_mod else 3))
-    rig = str(extracted.get("rig_type") or ("unmasted_power" if is_mod else "square"))
+    v_name = str(extracted.get("vessel_name") or heur_rec.vessel_name or "Historical Vessel")
+    year = int(extracted["year"]) if extracted.get("year") else (heur_rec.wreck_year or 1850)
+    is_mod = bool(extracted.get("is_modern", heur_rec.is_modern))
+    masts = int(extracted.get("mast_count", 0 if is_mod else heur_rec.mast_count))
+    rig = str(extracted.get("rig_type") or ("unmasted_power" if is_mod else heur_rec.rig_type.value))
     if rig not in ("square", "fore_and_aft", "unmasted_power"):
         rig = "unmasted_power" if is_mod else "square"
+
+    # Verify extracted attributes with Kev/Jev / physical rule judge and calibrate EpistemicPrior
+    candidate_rec = VesselExtractionRecord(
+        vessel_name=v_name,
+        wreck_year=year,
+        mast_count=masts,
+        rig_type=RigType(rig),
+        is_modern=is_mod,
+        tonnage=float(extracted["displacement_tonnes"]) if extracted.get("displacement_tonnes") else None,
+        draft_meters=float(extracted["draft_m"]) if extracted.get("draft_m") else None,
+        length_m=float(extracted["length_m"]) if extracted.get("length_m") else None,
+        loss_narrative=raw_text.strip(),
+    )
+    judge_eval = evaluate_extraction_quality(raw_text, candidate_rec, use_remote_judge=use_llm)
+    if judge_eval.hallucination_detected:
+        # Guard against LLM rig/hull hallucinations by reverting contradicted attributes to deterministic parser
+        is_mod = heur_rec.is_modern
+        masts = heur_rec.mast_count
+        rig = heur_rec.rig_type.value
 
     arch_key = (
         "modern_unmasted" if is_mod else (
@@ -383,9 +403,13 @@ def draft_dossier_from_text(
     lat = extracted.get("lkp_lat")
     lon = extracted.get("lkp_lon")
     loc_desc = str(extracted.get("location_description") or "")
-    tier = int(extracted.get("credibility_tier") or 2)
-    tier = min(3, max(1, tier))
-    std_nmi = 3.0 if tier == 1 else (7.0 if tier == 2 else 15.0)
+    raw_tier = int(extracted["credibility_tier"]) if extracted.get("credibility_tier") else int(judge_eval.assigned_tier)
+    tier = min(3, max(1, raw_tier))
+    if judge_eval.hallucination_detected:
+        tier = max(tier, 2)
+    prior_cal = calibrate_epistemic_prior(tier)
+    std_nmi = float(prior_cal.spatial_prior_std_nmi)
+    temp_std_h = float(prior_cal.temporal_prior_std_hours)
 
     if lat is None or lon is None:
         gmatch = geocode_archival_location(loc_desc or None, raw_text)
@@ -393,20 +417,30 @@ def draft_dossier_from_text(
             lat, lon = gmatch.lat, gmatch.lon
             loc_desc = loc_desc or gmatch.canonical_name
             tier = max(tier, gmatch.epistemic_tier)
-            std_nmi = round(max(4.0, min(25.0, gmatch.precision_km / 1.852)), 1)
+            prior_cal = calibrate_epistemic_prior(tier)
+            std_nmi = round(max(4.0, min(30.0, gmatch.precision_km / 1.852)), 1)
+            temp_std_h = float(prior_cal.temporal_prior_std_hours)
         else:
             raise ValueError(
                 "Could not resolve coordinates or a Caribbean maritime gazetteer location from text."
             )
 
     cause = str(extracted.get("cause_of_loss") or "")
-    env = _auto_fill_environment(float(lat), float(lon), cause=cause)
+    loss_date_str = str(extracted.get("loss_date_iso") or f"{year}-09-15")
+    env = _auto_fill_environment(
+        float(lat),
+        float(lon),
+        cause=cause,
+        month=_parse_month_from_iso(loss_date_str),
+        loss_date_iso=loss_date_str,
+        allow_reanalysis_network=allow_reanalysis_network,
+    )
 
     return WreckCaseDossier(
         case_id=f"{_slugify(v_name)}_{year}",
         vessel_name=v_name,
         year=year,
-        loss_date_iso=str(extracted.get("loss_date_iso") or f"{year}-09-15"),
+        loss_date_iso=loss_date_str,
         is_missing_target=True,
         description=re.sub(r"\s+", " ", raw_text).strip()[:280],
         sources=[source_ref],
@@ -417,9 +451,9 @@ def draft_dossier_from_text(
             location_description=loc_desc or "Archival LKP",
             anchor_type="lkp",
             credibility_tier=tier,  # type: ignore[arg-type]
-            provenance_type="llm_extracted_dossier" if use_llm else "archival_text_dossier",
+            provenance_type="llm_extracted_dossier" if use_llm else prior_cal.provenance_type,
             spatial_std_nmi=std_nmi,
-            temporal_std_hours=4.0 if tier <= 2 else 12.0,
+            temporal_std_hours=temp_std_h,
             naive_radius_nmi=round(max(20.0, std_nmi * 4.0), 1),
             drift_duration_hours=10.0,
             initial_damage_fraction=0.35 if "hurricane" in cause or "storm" in cause else 0.25,
@@ -434,6 +468,7 @@ def draft_dossier_from_url(
     base_url: Optional[str] = None,
     model: Optional[str] = None,
     timeout: float = 15.0,
+    allow_reanalysis_network: bool = True,
 ) -> WreckCaseDossier:
     """Fetch an archival/Wikipedia URL and draft an auditable YAML WreckCaseDossier."""
     headers = {"User-Agent": "StochasticMarineDrift/0.1 (historical-maritime-research)"}
@@ -466,4 +501,5 @@ def draft_dossier_from_url(
         use_llm=use_llm,
         base_url=base_url,
         model=model,
+        allow_reanalysis_network=allow_reanalysis_network,
     )

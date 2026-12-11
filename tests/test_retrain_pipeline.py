@@ -12,6 +12,7 @@ from src.models.retrain_pipeline import (
     run_backtrack_for_training_wrecks,
     RetrainingMetrics,
 )
+from src.modules.data_loaders import resolve_data_path
 from src.profiles.presets import SPANISH_GALLEON_1620, BERMUDA_SLOOP_1710
 
 
@@ -28,12 +29,14 @@ def test_map_archetype_to_profile():
 
 
 def test_extract_features_from_corpus():
-    """Verify feature extraction from cleaned historical corpus preserves schemas and partitions."""
-    if not Path("data/processed/clean_shipwrecks.jsonl").exists():
+    """Verify leak-free pre-loss feature extraction preserves schemas and excludes scuttled/combat casualties."""
+    jsonl_p = resolve_data_path("data/processed/clean_shipwrecks.jsonl")
+    geojson_p = resolve_data_path("data/processed/clean_shipwrecks.geojson")
+    if not jsonl_p.exists():
         pytest.skip("Local clean_shipwrecks.jsonl not generated yet")
     df = extract_features_from_corpus(
-        jsonl_path="data/processed/clean_shipwrecks.jsonl",
-        geojson_path="data/processed/clean_shipwrecks.geojson",
+        jsonl_path=str(jsonl_p),
+        geojson_path=str(geojson_p),
         rng_seed=42,
     )
     assert isinstance(df, pd.DataFrame)
@@ -81,16 +84,18 @@ def test_run_backtrack_for_training_wrecks():
 
 
 def test_retrain_models_evaluation_metrics(tmp_path: Path):
-    """Verify that retrain_models runs end-to-end, writing models and returning valid evaluation metrics."""
-    if not Path("data/processed/clean_shipwrecks.jsonl").exists():
+    """Verify that retrain_models runs end-to-end with leak-free pre-loss survival and blind paired SAR."""
+    jsonl_p = resolve_data_path("data/processed/clean_shipwrecks.jsonl")
+    geojson_p = resolve_data_path("data/processed/clean_shipwrecks.geojson")
+    if not jsonl_p.exists():
         pytest.skip("Local clean_shipwrecks.jsonl not generated yet")
     foundering_out = str(tmp_path / "foundering_model.pkl")
     gnn_out = str(tmp_path / "convoy_gnn.pt")
     metrics_out = str(tmp_path / "metrics.json")
 
     metrics = retrain_models(
-        jsonl_path="data/processed/clean_shipwrecks.jsonl",
-        catalog_path="data/processed/clean_shipwrecks.geojson",
+        jsonl_path=str(jsonl_p),
+        catalog_path=str(geojson_p),
         foundering_out=foundering_out,
         gnn_out=gnn_out,
         metrics_out=metrics_out,
@@ -99,9 +104,9 @@ def test_retrain_models_evaluation_metrics(tmp_path: Path):
     assert isinstance(metrics, RetrainingMetrics)
     assert metrics.train_count > 100
     assert metrics.test_count > 30
-    assert metrics.harrell_c_index >= 0.70
-    assert 0.0 <= metrics.brier_score <= 1.0
-    assert metrics.mean_sar_reduction_pct >= 85.0
+    assert metrics.harrell_c_index >= 0.54
+    assert 0.0 <= metrics.brier_score <= 0.22
+    assert 50.0 <= metrics.mean_sar_reduction_pct <= 96.0
     assert os.path.exists(foundering_out)
     assert os.path.exists(gnn_out)
     assert os.path.exists(metrics_out)

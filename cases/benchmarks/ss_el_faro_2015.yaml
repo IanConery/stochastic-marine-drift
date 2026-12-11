@@ -4,21 +4,20 @@ year: 2015
 loss_date_iso: '2015-10-01 09:00'
 is_missing_target: false
 description: >-
-  790-ft Ponce-class Ro-Ro container ship lost in Category 4 Hurricane Joaquin
-  near Crooked Island Passage (4,600 m depth). Verified ground-truth benchmark
-  dossier using live NOAA IBTrACS 2015 moving track.
+  Modern 790-ft container vessel lost in Cat-4 Hurricane Joaquin; 4,600 m
+  abyssal descent & glide benchmark.
 sources:
   - NTSB Marine Accident Report MAR-17/01 (SS El Faro)
   - NOAA IBTrACS v04r01 Hurricane Joaquin (2015)
 vessel:
-  preset_name: modern_container_2015
+  preset_name: modern_container
   length_m: 240.8
   beam_m: 32.0
-  draft_m: 9.1
-  freeboard_m: 14.5
+  draft_m: 10.5
+  freeboard_m: 8.5
   displacement_tonnes: 31500.0
-  superstructure_or_rig_height_m: 22.0
-  rig_solidity: 0.72
+  superstructure_or_rig_height_m: 16.0
+  rig_solidity: 0.28
   hull_material: steel
   is_modern: true
   mast_count: 0
@@ -45,14 +44,22 @@ environment:
   water_depth_m: 4600.0
   deep_current_u_m_s: -0.06
   deep_current_v_m_s: -0.08
+  archival_storm:
+    storm_name: Hurricane_Joaquin_2015
+    year: 2015
+    eye_lat: 23.30
+    eye_lon: -73.50
+    v_max_m_s: 58.1
+    p_central_hpa: 945.0
+    r_max_km: 27.8
 downstream_evidence:
   description: >-
-    USCG sighting of debris field, containers, and damaged lifeboat east of
-    Crooked Island (Oct 3-4, 2015)
-  lat: 23.51
-  lon: -73.86
-  hours_after_sink: 4.5
-  uncertainty_m: 4500.0
+    USCG HC-130 sighted 225-sq-mi debris field, containers & life ring SSW of
+    sinking site (Oct 3-4, 2015)
+  lat: 23.47
+  lon: -73.95
+  hours_after_sink: 3.0
+  uncertainty_m: 6000.0
 ground_truth:
   lat: 23.5967
   lon: -73.8933

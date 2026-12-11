@@ -104,3 +104,33 @@ def compute_stokes_profile(
     # Decay factor exp(-2 * k * depth)
     decay = math.exp(-2.0 * k * depth_m)
     return surface_speed * decay
+
+
+def compute_depth_averaged_stokes_drift(
+    wave_height_m: float,
+    peak_period_s: float,
+    draft_m: float,
+    wave_direction_deg: float,
+    direction_convention: Literal["to", "from"] = "to",
+    gravity: float = 9.80665,
+) -> Tuple[float, float]:
+    """Compute Stokes drift vector depth-averaged over a hull's submerged draft ``[0, draft_m]``.
+
+    Integrates ``U_s(z) = U_s(0) * exp(-2 * k * z)`` from ``z = 0`` to ``z = draft_m``:
+        U_bar = U_s(0) * (1 - exp(-2 * k * T)) / (2 * k * T)
+    Surface debris (small ``draft_m``) experiences nearly full skin Stokes drift, whereas
+    deep-draft merchant hulls attenuate short-period wave drift realistically.
+    """
+    u0, v0 = compute_stokes_drift_vector(
+        wave_height_m=wave_height_m,
+        peak_period_s=peak_period_s,
+        wave_direction_deg=wave_direction_deg,
+        direction_convention=direction_convention,
+        gravity=gravity,
+    )
+    if (u0 == 0.0 and v0 == 0.0) or draft_m <= 0.05:
+        return u0, v0
+    k = (4.0 * (math.pi**2)) / (gravity * (peak_period_s**2))
+    two_kt = 2.0 * k * draft_m
+    atten = (1.0 - math.exp(-two_kt)) / max(1e-6, two_kt)
+    return u0 * atten, v0 * atten

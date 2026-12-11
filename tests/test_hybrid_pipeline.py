@@ -1,6 +1,5 @@
 """Unit and integration tests for spatial clustering, cyclone time-series, and residual ML pipelines."""
 
-from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
@@ -14,6 +13,7 @@ from src.models.hybrid_pipeline import (
     run_physics_baseline_scenarios,
     run_drift_residual_ablation,
 )
+from src.modules.data_loaders import resolve_data_path
 
 
 def _make_synthetic_wrecks(n: int = 120, seed: int = 42) -> pd.DataFrame:
@@ -161,14 +161,14 @@ def test_regime_transformer_and_depth_ablation_synthetic():
 
 @pytest.mark.skipif(
     not (
-        Path("data/processed/gdp_drift_pairs.csv").exists()
-        and Path("data/processed/multi_source_shipwrecks.csv").exists()
+        resolve_data_path("data/processed/gdp_drift_pairs.csv").exists()
+        and resolve_data_path("data/processed/multi_source_shipwrecks.csv").exists()
     ),
     reason="Real processed datasets not built locally",
 )
 def test_real_gdp_pairs_integrity():
     """Verify downloaded NOAA GDP 24h drift pairs have zero buoy overlap across train/test splits."""
-    gdp = pd.read_csv("data/processed/gdp_drift_pairs.csv")
+    gdp = pd.read_csv(resolve_data_path("data/processed/gdp_drift_pairs.csv"))
     assert len(gdp) > 5000
     train_ids = set(gdp.loc[gdp["partition"] == "train", "drifter_id"])
     test_ids = set(gdp.loc[gdp["partition"] == "test", "drifter_id"])

@@ -1,0 +1,64 @@
+case_id: hms_looe_1744
+vessel_name: HMS Looe
+year: 1744
+loss_date_iso: '1744-02-05'
+is_missing_target: false
+description: >-
+  British 44-gun 5th-rate frigate wrecked on Florida barrier reef (Looe Key).
+sources:
+  - Royal Navy Admiralty Court-Martial Record of Captain Ashby Utting (1744)
+  - Florida Keys National Marine Sanctuary (Looe Key) archaeological survey
+vessel:
+  preset_name: historical_frigate
+  length_m: 42.0
+  beam_m: 11.0
+  draft_m: 5.2
+  freeboard_m: 2.6
+  displacement_tonnes: 800.0
+  superstructure_or_rig_height_m: 28.0
+  rig_solidity: 0.20
+  hull_material: wood
+  is_modern: false
+  mast_count: 3
+  rig_type: square
+lkp:
+  lat: 24.4700
+  lon: -81.2500
+  location_description: Offshore Florida Straits prior to February 5, 1744 gale grounding
+  anchor_type: lkp
+  credibility_tier: 1
+  provenance_type: admiralty_court_martial_log
+  spatial_std_nmi: 2.0
+  temporal_std_hours: 2.0
+  naive_radius_nmi: 15.0
+  drift_duration_hours: 4.5
+  initial_damage_fraction: 0.0
+environment:
+  u10_wind_m_s: -8.0
+  v10_wind_m_s: 5.0
+  u_ocean_current_m_s: -0.10
+  v_ocean_current_m_s: 0.10
+  wave_height_hs_m: 4.5
+  wave_period_tp_s: 8.5
+  water_depth_m: 15.0
+  deep_current_u_m_s: 0.08
+  deep_current_v_m_s: -0.04
+  archival_storm:
+    storm_name: February_1744_Gale
+    year: 1744
+    eye_lat: 24.30
+    eye_lon: -81.45
+    v_max_m_s: 30.0
+    p_central_hpa: 976.0
+    r_max_km: 48.0
+downstream_evidence:
+  description: >-
+    Captain Ashby Utting's crew escaped by boat & prize snow WNW across Hawk
+    Channel behind Looe Key
+  lat: 24.58
+  lon: -81.45
+  hours_after_sink: 2.0
+  uncertainty_m: 3000.0
+ground_truth:
+  lat: 24.5467
+  lon: -81.4050

@@ -16,6 +16,7 @@ from src.modules.data_loaders import (
     load_etopo_bathymetry,
     load_ibtracs_tracks,
     load_ocean_currents,
+    resolve_data_path,
     sample_bathymetry_features,
     summarize_site_cyclone_exposure,
 )
@@ -131,12 +132,12 @@ def test_nationality_and_era_helpers():
 
 
 @pytest.mark.skipif(
-    not (Path(DEFAULT_ETOPO_PATH).exists() and Path(DEFAULT_IBTRACS_PATH).exists()),
+    not (resolve_data_path(DEFAULT_ETOPO_PATH).exists() and resolve_data_path(DEFAULT_IBTRACS_PATH).exists()),
     reason="Local NOAA environmental files not downloaded",
 )
 def test_real_noaa_loaders_integration():
     """Verify downloaded ETOPO1 bathymetry and IBTrACS CSV load and match known landmarks."""
-    grid = load_etopo_bathymetry(DEFAULT_ETOPO_PATH)
+    grid = load_etopo_bathymetry(resolve_data_path(DEFAULT_ETOPO_PATH))
     # SS El Faro rests in deep abyssal water (> 4000 m)
     el_faro = sample_bathymetry_features(grid, lat=23.5967, lon=-73.8933)
     assert el_faro["etopo_depth_m"] > 4000.0
@@ -144,7 +145,7 @@ def test_real_noaa_loaders_integration():
     atocha = sample_bathymetry_features(grid, lat=24.5292, lon=-82.2525)
     assert 0.0 < atocha["etopo_depth_m"] < 30.0
 
-    tracks = load_ibtracs_tracks(DEFAULT_IBTRACS_PATH)
+    tracks = load_ibtracs_tracks(resolve_data_path(DEFAULT_IBTRACS_PATH))
     assert len(tracks) > 50000
     assert tracks["season"].min() == 1851
     # Verify Hurricane Joaquin (2015) matches SS El Faro as the strongest storm that season
@@ -239,12 +240,12 @@ def test_ocean_current_grid_bilinear_and_coastal_nan_handling(tmp_path: Path):
 
 
 @pytest.mark.skipif(
-    not Path(DEFAULT_CURRENTS_PATH).exists(),
+    not resolve_data_path(DEFAULT_CURRENTS_PATH).exists(),
     reason="Local NOAA AOML monthly currents NetCDF not downloaded",
 )
 def test_real_noaa_aoml_currents_integration():
     """Verify downloaded NOAA AOML monthly currents capture Florida Straits flow and coastal stability."""
-    grid = load_ocean_currents(DEFAULT_CURRENTS_PATH)
+    grid = load_ocean_currents(resolve_data_path(DEFAULT_CURRENTS_PATH))
     assert grid.u_m_s.shape[0] == 12
     # Florida Straits core flows strongly northward/northeastward (> 0.6 m/s)
     u_fs, v_fs = grid.sample_velocity_bilinear(24.50, -80.20, month=9)

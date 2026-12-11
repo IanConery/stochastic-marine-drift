@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 import xarray as xr
 
 from src.modules.collision import BathymetricGrid
-from src.modules.current import OceanCurrentGrid
+from src.modules.current import OceanCurrent3DGrid, OceanCurrentGrid
 from src.modules.extreme_event import StormTrack, TropicalCyclone
 from src.utils.geo import METERS_PER_DEGREE_LAT, knots_to_m_s
 
@@ -19,6 +19,7 @@ DEFAULT_ETOPO_PATH = "data/raw/environmental/caribbean_etopo1.nc"
 DEFAULT_ETOPO2022_PATH = "data/raw/environmental/caribbean_etopo2022_30s.nc"
 DEFAULT_IBTRACS_PATH = "data/raw/environmental/ibtracs.NA.list.v04r01.csv"
 DEFAULT_CURRENTS_PATH = "data/raw/environmental/caribbean_currents_monthly.nc"
+DEFAULT_HYCOM_3D_PATH = "data/raw/environmental/caribbean_hycom_3d_currents.nc"
 
 
 def resolve_best_bathymetry_path(
@@ -165,6 +166,30 @@ def load_ocean_currents(nc_path: str | Path = DEFAULT_CURRENTS_PATH) -> OceanCur
         eu_m_s=eu_arr,
         ev_m_s=ev_arr,
     )
+
+
+def load_hycom_3d_currents(
+    nc_path: str | Path = DEFAULT_HYCOM_3D_PATH,
+) -> OceanCurrent3DGrid:
+    """Load 3D multi-depth HYCOM ocean currents (depth x lat x lon) into OceanCurrent3DGrid."""
+    path = resolve_data_path(nc_path)
+    if not path.exists():
+        raise FileNotFoundError(f"HYCOM 3D current NetCDF not found: {path}")
+    with xr.open_dataset(path) as ds:
+        depths = np.asarray(ds["depth"].values, dtype=np.float64)
+        lats = np.asarray(ds["lat"].values, dtype=np.float64)
+        lons = np.asarray(ds["lon"].values, dtype=np.float64)
+        u_arr = np.asarray(ds["water_u"].values, dtype=np.float64)
+        v_arr = np.asarray(ds["water_v"].values, dtype=np.float64)
+    if lats[0] > lats[-1]:
+        lats = lats[::-1]
+        u_arr = np.flip(u_arr, axis=-2)
+        v_arr = np.flip(v_arr, axis=-2)
+    if lons[0] > lons[-1]:
+        lons = lons[::-1]
+        u_arr = np.flip(u_arr, axis=-1)
+        v_arr = np.flip(v_arr, axis=-1)
+    return OceanCurrent3DGrid(depths_m=depths, lats=lats, lons=lons, u_m_s=u_arr, v_m_s=v_arr)
 
 
 def sample_bathymetry_features(
@@ -428,6 +453,14 @@ def ibtracs_row_to_cyclone(row: pd.Series | Dict[str, Any]) -> TropicalCyclone:
     )
 
 
+def _align_timestamp_tz(ts: pd.Timestamp, series: pd.Series) -> pd.Timestamp:
+    """Align a pandas Timestamp's UTC timezone awareness to match ``series``."""
+    target_tz = getattr(series.dt, "tz", None)
+    if target_tz is not None:
+        return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert(target_tz)
+    return ts.tz_convert("UTC").tz_localize(None) if ts.tzinfo is not None else ts
+
+
 def build_ibtracs_storm_track(
     tracks_df: pd.DataFrame,
     sid: str,
@@ -441,9 +474,10 @@ def build_ibtracs_storm_track(
     sub = tracks_df[tracks_df["sid"] == sid].dropna(subset=["iso_time", "lat", "lon"]).sort_values("iso_time")
     if sub.empty:
         return None
+    ref_aligned = _align_timestamp_tz(pd.Timestamp(ref_time), sub["iso_time"])
     timed_snaps = []
     for _, r in sub.iterrows():
-        dt_h = float((r["iso_time"] - ref_time).total_seconds() / 3600.0)
+        dt_h = float((r["iso_time"] - ref_aligned).total_seconds() / 3600.0)
         timed_snaps.append((dt_h, ibtracs_row_to_cyclone(r)))
     name = str(sub.iloc[0]["name"])
     year = int(sub.iloc[0]["season"])
@@ -457,13 +491,21 @@ def extract_site_storm_chronology(
     start_year: int,
     max_dist_km: float = 150.0,
     min_wind_ms: float = 33.0,
+    after_iso_time: Optional[str] = None,
 ) -> List[TropicalCyclone]:
     """Extract all historical IBTrACS cyclones (>= ``min_wind_ms``) passing within ``max_dist_km`` after ``start_year``.
 
-    Returns one closest-approach TropicalCyclone snapshot per distinct storm SID, sorted
-    chronologically, for realistic multi-century post-depositional seafloor storm dispersal.
+    When ``after_iso_time`` is provided, restricts strictly to storms occurring more than 72 hours
+    after the casualty timestamp so neither pre-loss storms from earlier in the same season nor the
+    sinking hurricane itself are replayed as post-depositional events.
     """
     sub = tracks_df[tracks_df["season"] >= int(start_year)]
+    if after_iso_time and not sub.empty:
+        try:
+            cutoff = _align_timestamp_tz(pd.Timestamp(after_iso_time), sub["iso_time"])
+            sub = sub[sub["iso_time"].notna() & (sub["iso_time"] > (cutoff + pd.Timedelta(days=3)))]
+        except Exception:
+            sub = tracks_df[tracks_df["season"] > int(start_year)]
     if sub.empty:
         return []
     lat_r = math.radians(lat)

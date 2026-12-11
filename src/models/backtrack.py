@@ -10,10 +10,13 @@ from src.models.forward_drift import EnvironmentalConditions, ForwardSimulationR
 from src.modules.current import (
     OceanCurrentGrid,
     compute_total_surface_drift_current,
-    interpolate_current_with_depth,
 )
 from src.modules.deep_water import simulate_3d_ascent_backtrack
-from src.modules.stokes import compute_stokes_drift_vector
+from src.modules.extreme_event import (
+    blend_cyclone_and_ambient_wind,
+    cyclone_eye_distance_and_rmw_km,
+)
+from src.modules.stokes import compute_depth_averaged_stokes_drift
 from src.modules.wind import perturb_wind_vector, step_ou_process, wind_speed_and_direction
 from src.profiles.presets import SPANISH_GALLEON_1620
 from src.profiles.vessel_class import VesselProfile
@@ -45,6 +48,8 @@ class BacktrackParticle:
     speed_clipped_steps: int = 0
     u_current_anom: float = 0.0
     v_current_anom: float = 0.0
+    u_wind_anom: float = 0.0
+    v_wind_anom: float = 0.0
 
 
 @dataclass
@@ -168,27 +173,40 @@ class BacktrackSimulationResult:
     ) -> IntersectionResult:
         """Compute bi-directional Bayesian closure intersection with a forward drift simulation.
 
-        Calculates the spatial overlap between forward-propagated particles and backtracked
-        particles, shrinking the search area by identifying the joint probability region.
-
         Args:
             forward_result: Output from ForwardDriftSimulator.
-            target_stage: 'auto', 'origin' (reconstructed LKP vs initial LKP), or
-                'sps' (calculated SPS vs forward sinking sites).
+            target_stage: 'auto', 'origin' (reconstructed LKP vs initial LKP),
+                'sps' (seafloor-seeded ascent SPS vs forward terminal sites), or
+                'downstream_to_wreck' (backtracked surface downstream clue origin vs forward terminal sites).
         """
         has_terminal = any(p.is_terminal for p in forward_result.particles)
+        valid_bwd = self.valid_particles
+        mean_seed_depth = (
+            float(np.mean([p.seafloor_depth_m for p in valid_bwd])) if valid_bwd else 100.0
+        )
+        is_surface_clue = mean_seed_depth <= 2.5
 
-        if target_stage == "sps" or (target_stage == "auto" and has_terminal):
+        if target_stage == "downstream_to_wreck" or (target_stage == "auto" and has_terminal and is_surface_clue):
+            src_particles = (
+                [p for p in forward_result.particles if p.is_terminal]
+                if has_terminal
+                else forward_result.particles
+            )
+            fwd_lats = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in src_particles]
+            fwd_lons = [p.seafloor_lon if p.seafloor_lon is not None else p.lon for p in src_particles]
+            bwd_lats = [p.current_lat for p in valid_bwd]
+            bwd_lons = [p.current_lon for p in valid_bwd]
+        elif target_stage == "sps" or (target_stage == "auto" and has_terminal):
             fwd_lats = [p.seafloor_lat if p.seafloor_lat is not None else p.lat for p in forward_result.particles if p.is_terminal]
             fwd_lons = [p.seafloor_lon if p.seafloor_lon is not None else p.lon for p in forward_result.particles if p.is_terminal]
-            bwd_lats = [p.sps_lat for p in self.valid_particles]
-            bwd_lons = [p.sps_lon for p in self.valid_particles]
+            bwd_lats = [p.sps_lat for p in valid_bwd]
+            bwd_lons = [p.sps_lon for p in valid_bwd]
         else:
             # Compare reconstructed origin estimates at t=0 against forward initial positions
             fwd_lats = [p.trajectory[0][1] if p.trajectory else p.lat for p in forward_result.particles]
             fwd_lons = [p.trajectory[0][2] if p.trajectory else p.lon for p in forward_result.particles]
-            bwd_lats = [p.current_lat for p in self.valid_particles]
-            bwd_lons = [p.current_lon for p in self.valid_particles]
+            bwd_lats = [p.current_lat for p in valid_bwd]
+            bwd_lons = [p.current_lon for p in valid_bwd]
 
         if not fwd_lats or not bwd_lats:
             raise ValueError("Both forward and backtrack results must have valid positions.")
@@ -393,23 +411,8 @@ class ReverseLagrangianBacktracker:
         w_term = self.profile.terminal_descent_rate_m_s
         base_ascent_time_s = seafloor_depth_m / w_term
 
-        # Define deep current callback (taper from gridded surface current if available)
-        if env.current_source is not None:
-            u_surf_ref, v_surf_ref = env.sample_ocean_current(seafloor_lat, seafloor_lon)
-
-            def deep_current_fn(_x: float, _y: float, z: float) -> Tuple[float, float]:
-                return interpolate_current_with_depth(
-                    depth_m=z,
-                    u_surface=u_surf_ref,
-                    v_surface=v_surf_ref,
-                    u_deep=env.deep_current_u_m_s,
-                    v_deep=env.deep_current_v_m_s,
-                )
-        else:
-            def deep_current_fn(_x: float, _y: float, _z: float) -> Tuple[float, float]:
-                return env.deep_current_u_m_s, env.deep_current_v_m_s
-
-        # Vertical ascent backtrack from seafloor to Surface Point of Sink (SPS)
+        # Vertical ascent backtrack from seafloor to Surface Point of Sink (SPS),
+        # evaluating multi-depth currents at each particle's perturbed & horizontally evolving position (H4)
         for pid in range(self.num_particles):
             # Perturb seafloor coordinates within detection anomaly covariance
             p_dx = float(self.rng.normal(0.0, seafloor_uncertainty_m))
@@ -417,6 +420,33 @@ class ReverseLagrangianBacktracker:
             p_dlat, p_dlon = meters_to_lat_lon_offsets(p_dx, p_dy, seafloor_lat)
             p_seafloor_lat = seafloor_lat + p_dlat
             p_seafloor_lon = seafloor_lon + p_dlon
+
+            u_anom = 0.0
+            v_anom = 0.0
+            if isinstance(env.current_source, OceanCurrentGrid):
+                sig_u, sig_v = env.sample_eddy_std(p_seafloor_lat, p_seafloor_lon)
+                u_anom = float(self.rng.normal(0.0, sig_u))
+                v_anom = float(self.rng.normal(0.0, sig_v))
+
+            u_surf_p, v_surf_p = env.sample_ocean_current(p_seafloor_lat, p_seafloor_lon)
+            u_surf_p += u_anom
+            v_surf_p += v_anom
+
+            def _particle_ascent_current_fn(
+                x_m: float,
+                y_m: float,
+                z: float,
+                la0: float = p_seafloor_lat,
+                lo0: float = p_seafloor_lon,
+                us: float = u_surf_p,
+                vs: float = v_surf_p,
+            ) -> Tuple[float, float]:
+                dla, dlo = meters_to_lat_lon_offsets(x_m, y_m, la0)
+                if env.current_3d_grid is not None or env.current_source is not None:
+                    return env.sample_deep_current_at_depth(
+                        la0 + dla, lo0 + dlo, z, u_surface_override=us, v_surface_override=vs
+                    )
+                return env.deep_current_u_m_s, env.deep_current_v_m_s
 
             # Sample glide heading if unconstrained
             p_glide_heading = (
@@ -431,7 +461,7 @@ class ReverseLagrangianBacktracker:
                 seafloor_y_m=0.0,
                 seafloor_depth_m=seafloor_depth_m,
                 profile=self.profile,
-                current_field_fn=deep_current_fn,
+                current_field_fn=_particle_ascent_current_fn,
                 glide_heading_deg=p_glide_heading,
                 num_depth_steps=max(10, int(seafloor_depth_m / 20.0)),
             )
@@ -441,13 +471,6 @@ class ReverseLagrangianBacktracker:
             sps_lon = p_seafloor_lon + sps_dlon
 
             initial_jibe = 1 if self.rng.random() > 0.5 else -1
-
-            u_anom = 0.0
-            v_anom = 0.0
-            if isinstance(env.current_source, OceanCurrentGrid):
-                sig_u, sig_v = env.sample_eddy_std(sps_lat, sps_lon)
-                u_anom = float(self.rng.normal(0.0, sig_u))
-                v_anom = float(self.rng.normal(0.0, sig_v))
 
             p = BacktrackParticle(
                 particle_id=pid,
@@ -469,8 +492,10 @@ class ReverseLagrangianBacktracker:
         # Reverse surface drift integration from SPS backward in time
         total_seconds = total_hours * 3600.0
         remaining_surface_time_s = max(0.0, total_seconds - base_ascent_time_s)
-        total_steps = int(math.ceil(remaining_surface_time_s / self.dt_seconds))
-        t_start_h = start_elapsed_hours if start_elapsed_hours is not None else total_hours
+        total_steps = int(math.ceil(remaining_surface_time_s / self.dt_seconds)) if remaining_surface_time_s > 0.0 else 0
+        # C7.2: Surface drift begins at SPS timestamp (touchdown time minus ascent duration)
+        ascent_h = (base_ascent_time_s / 3600.0) if seafloor_depth_m > 2.5 else 0.0
+        t_start_h = (start_elapsed_hours - ascent_h) if start_elapsed_hours is not None else max(0.0, total_hours - ascent_h)
         ou_tau_s = 3.0 * 3600.0
         has_bathy_blocking = env.bathymetry_source is not None
 
@@ -507,45 +532,67 @@ class ReverseLagrangianBacktracker:
             wspd_b = math.hypot(u_wp, v_wp)
             if env.active_cyclone is not None and wspd_b > 15.0:
                 hs_b = max(hs_b, min(14.5, 0.22 * wspd_b))
-                tp_b = max(tp_b, min(14.0, 0.26 * wspd_b))
+                tp_b = max(tp_b, min(15.0, 4.4 * (hs_b ** 0.42)))
                 _, wdir_b = wind_speed_and_direction(u_wp, v_wp)
             elif env.wave_direction_deg is not None:
                 wdir_b = env.wave_direction_deg
             else:
                 _, wdir_b = wind_speed_and_direction(u_wp, v_wp)
-            u_stokes, v_stokes = compute_stokes_drift_vector(
+            u_stokes, v_stokes = compute_depth_averaged_stokes_drift(
                 wave_height_m=hs_b,
                 peak_period_s=tp_b,
+                draft_m=self.profile.draft_meters,
                 wave_direction_deg=wdir_b,
             )
             u_leeway, v_leeway = self._compute_reverse_leeway_vector(u_wp, v_wp, part.jibe_sign)
             return u_curr + u_stokes + u_leeway, v_curr + v_stokes + v_leeway
 
         for step_idx in range(total_steps):
-            t_elapsed_s = (step_idx + 1) * self.dt_seconds
-            # Moving backward from t_start_h toward t_start_h - total_hours
-            t_curr_h = t_start_h - (step_idx * self.dt_seconds) / 3600.0
-            t_mid_h = t_curr_h - 0.5 * (self.dt_seconds / 3600.0)
+            prev_elapsed_s = step_idx * self.dt_seconds
+            dt_step = min(self.dt_seconds, remaining_surface_time_s - prev_elapsed_s)
+            if dt_step <= 1e-6:
+                break
+            t_elapsed_s = prev_elapsed_s + dt_step
+            # Moving backward from t_start_h toward t_start_h - remaining_surface_time_h
+            t_curr_h = t_start_h - (prev_elapsed_s / 3600.0)
+            t_mid_h = t_curr_h - 0.5 * (dt_step / 3600.0)
 
             for p in particles:
                 if isinstance(env.current_source, OceanCurrentGrid):
                     sig_u, sig_v = env.sample_eddy_std(p.current_lat, p.current_lon)
-                    p.u_current_anom = step_ou_process(p.u_current_anom, self.dt_seconds, ou_tau_s, sig_u, rng=self.rng)
-                    p.v_current_anom = step_ou_process(p.v_current_anom, self.dt_seconds, ou_tau_s, sig_v, rng=self.rng)
+                    p.u_current_anom = step_ou_process(p.u_current_anom, dt_step, ou_tau_s, sig_u, rng=self.rng)
+                    p.v_current_anom = step_ou_process(p.v_current_anom, dt_step, ou_tau_s, sig_v, rng=self.rng)
 
-                # 1. Sample perturbed surface wind (including moving tropical cyclone at t_curr_h)
+                # 1. Sample perturbed surface wind with radial cyclone blending & correlated wind OU (C5, H7)
                 u_wind = env.u10_wind_m_s
                 v_wind = env.v10_wind_m_s
                 cyc_wspd = 0.0
                 if env.active_cyclone is not None:
                     u_cyc, v_cyc, _ = env.sample_cyclone_wind(p.current_lat, p.current_lon, elapsed_hours=t_curr_h)
                     cyc_wspd = math.hypot(u_cyc, v_cyc)
-                    u_wind += u_cyc
-                    v_wind += v_cyc
+                    eye_info = cyclone_eye_distance_and_rmw_km(
+                        env.active_cyclone, p.current_lat, p.current_lon, elapsed_hours=t_curr_h
+                    )
+                    if eye_info is not None:
+                        u_wind, v_wind = blend_cyclone_and_ambient_wind(
+                            env.u10_wind_m_s, env.v10_wind_m_s, u_cyc, v_cyc, eye_info[0], eye_info[1]
+                        )
+
+                base_wspd = math.hypot(u_wind, v_wind)
+                if base_wspd > 1.0:
+                    w_sig = min(3.5, 0.08 * base_wspd)
+                    p.u_wind_anom = step_ou_process(p.u_wind_anom, dt_step, ou_tau_s, w_sig, rng=self.rng)
+                    p.v_wind_anom = step_ou_process(p.v_wind_anom, dt_step, ou_tau_s, w_sig, rng=self.rng)
 
                 u_wind_pert, v_wind_pert = perturb_wind_vector(
-                    u_wind, v_wind, turbulence_intensity=0.10, rng=self.rng
+                    u_wind + p.u_wind_anom,
+                    v_wind + p.v_wind_anom,
+                    turbulence_intensity=0.10,
+                    dt_seconds=dt_step,
+                    rng=self.rng,
                 )
+                gust_du = u_wind_pert - u_wind
+                gust_dv = v_wind_pert - v_wind
 
                 # 2. RK2 (Midpoint) Reverse Step
                 u_fwd1, v_fwd1 = _eval_fwd_vel(
@@ -558,16 +605,23 @@ class ReverseLagrangianBacktracker:
                     v_fwd1 *= sc1
 
                 mid_dlat, mid_dlon = meters_to_lat_lon_offsets(
-                    -0.5 * u_fwd1 * self.dt_seconds, -0.5 * v_fwd1 * self.dt_seconds, p.current_lat
+                    -0.5 * u_fwd1 * dt_step, -0.5 * v_fwd1 * dt_step, p.current_lat
                 )
                 mid_lat = p.current_lat + mid_dlat
                 mid_lon = p.current_lon + mid_dlon
 
                 if env.active_cyclone is not None:
                     u_cm, v_cm, _ = env.sample_cyclone_wind(mid_lat, mid_lon, elapsed_hours=t_mid_h)
-                    u_wm = u_wind_pert + (u_cm - (u_wind - env.u10_wind_m_s))
-                    v_wm = v_wind_pert + (v_cm - (v_wind - env.v10_wind_m_s))
                     cyc_wspd_m = math.hypot(u_cm, v_cm)
+                    eye_mid = cyclone_eye_distance_and_rmw_km(env.active_cyclone, mid_lat, mid_lon, elapsed_hours=t_mid_h)
+                    if eye_mid is not None:
+                        u_bm, v_bm = blend_cyclone_and_ambient_wind(
+                            env.u10_wind_m_s, env.v10_wind_m_s, u_cm, v_cm, eye_mid[0], eye_mid[1]
+                        )
+                    else:
+                        u_bm, v_bm = env.u10_wind_m_s, env.v10_wind_m_s
+                    u_wm = u_bm + gust_du
+                    v_wm = v_bm + gust_dv
                 else:
                     u_wm, v_wm, cyc_wspd_m = u_wind_pert, v_wind_pert, cyc_wspd
 
@@ -581,18 +635,41 @@ class ReverseLagrangianBacktracker:
                     v_fwd *= scale
                     p.speed_clipped_steps += 1
 
-                # 4. Negative time step with coastline land-blocking (allows stepping seaward off beaches)
-                dx_step_m = -u_fwd * self.dt_seconds
-                dy_step_m = -v_fwd * self.dt_seconds
+                # 4. Negative time step with full vector coastline land-blocking (C8: no <80 m depth skip)
+                dx_step_m = -u_fwd * dt_step
+                dy_step_m = -v_fwd * dt_step
                 dlat_deg, dlon_deg = meters_to_lat_lon_offsets(dx_step_m, dy_step_m, p.current_lat)
                 cand_lat = p.current_lat + dlat_deg
                 cand_lon = p.current_lon + dlon_deg
 
+                cur_depth = env.sample_water_depth(p.current_lat, p.current_lon) if has_bathy_blocking else 0.0
+                if env.coastline_mask is not None:
+                    cur_on_land = env.coastline_mask.is_land(p.current_lat, p.current_lon)
+                    if not cur_on_land:
+                        if env.coastline_mask.segment_crosses_land(p.current_lat, p.current_lon, cand_lat, cand_lon):
+                            if not env.coastline_mask.segment_crosses_land(
+                                p.current_lat, p.current_lon, cand_lat, p.current_lon
+                            ):
+                                cand_lon = p.current_lon
+                            elif not env.coastline_mask.segment_crosses_land(
+                                p.current_lat, p.current_lon, p.current_lat, cand_lon
+                            ):
+                                cand_lat = p.current_lat
+                            else:
+                                cand_lat, cand_lon = p.current_lat, p.current_lon
+                    else:
+                        # Beach-seeded survivor clue: allow stepping seaward off land, block stepping deeper inland
+                        if env.coastline_mask.is_land(cand_lat, cand_lon):
+                            if not env.coastline_mask.is_land(cand_lat, p.current_lon):
+                                cand_lon = p.current_lon
+                            elif not env.coastline_mask.is_land(p.current_lat, cand_lon):
+                                cand_lat = p.current_lat
+                            elif has_bathy_blocking and env.sample_water_depth(cand_lat, cand_lon) <= cur_depth:
+                                cand_lat, cand_lon = p.current_lat, p.current_lon
+
                 if has_bathy_blocking:
-                    cur_depth = env.sample_water_depth(p.current_lat, p.current_lon)
                     cand_depth = env.sample_water_depth(cand_lat, cand_lon)
                     if cand_depth <= 0.0 and (cur_depth > 0.0 or cand_depth <= cur_depth):
-                        # Slide tangentially along shoreline rather than crossing dry land
                         lat_only_d = env.sample_water_depth(cand_lat, p.current_lon)
                         lon_only_d = env.sample_water_depth(p.current_lat, cand_lon)
                         if lat_only_d > max(0.0, cur_depth if cur_depth <= 0.0 else 0.0):
@@ -608,7 +685,7 @@ class ReverseLagrangianBacktracker:
 
                 # Stochastic jibe tack switching in reverse time
                 jibe_rate = self.profile.jibe_probability_per_hour / 3600.0
-                if self.rng.random() < (1.0 - math.exp(-jibe_rate * self.dt_seconds)):
+                if self.rng.random() < (1.0 - math.exp(-jibe_rate * dt_step)):
                     p.jibe_sign *= -1
 
         return BacktrackSimulationResult(

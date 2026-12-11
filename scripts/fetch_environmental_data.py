@@ -202,9 +202,101 @@ def fetch_ocean_currents(
     return dest
 
 
+HYCOM_GLBY_OPENDAP_URL = "https://tds.hycom.org/thredds/dodsC/GLBy0.08/expt_93.0"
+
+
+def fetch_hycom_3d_currents(
+    dest: Path,
+    bounds: tuple[float, float, float, float] = CARIBBEAN_BOUNDS,
+    force: bool = False,
+) -> Path:
+    """Download a 4-season mean HYCOM GLBy0.08 (0.08 deg, 10 depths) 3D current NetCDF via OPeNDAP."""
+    import netCDF4
+    import numpy as np
+    from src.modules.data_loaders import load_hycom_3d_currents
+
+    if dest.exists() and not force:
+        print(f"Using existing HYCOM 3D currents NetCDF: {dest}")
+    else:
+        lat_min, lat_max, lon_min, lon_max = bounds
+        print(f"Downloading HYCOM GLBy0.08 3D multi-depth currents -> {dest} ...")
+        ds = netCDF4.Dataset(HYCOM_GLBY_OPENDAP_URL)
+        try:
+            lats_all = np.asarray(ds.variables["lat"][:], dtype=np.float64)
+            lons_all = np.asarray(ds.variables["lon"][:], dtype=np.float64)
+            depths_all = np.asarray(ds.variables["depth"][:], dtype=np.float64)
+            n_time = len(ds.variables["time"])
+
+            lat_idx = np.where((lats_all >= lat_min) & (lats_all <= lat_max))[0]
+            lon_idx = np.where((lons_all >= (lon_min % 360.0)) & (lons_all <= (lon_max % 360.0)))[0]
+            target_depths = [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 4000.0]
+            d_indices = [int(np.argmin(np.abs(depths_all - td))) for td in target_depths]
+            sel_depths = depths_all[d_indices]
+            t_indices = [max(0, n_time - 1 - k * 720) for k in range(4)]
+
+            u_acc = np.zeros((len(d_indices), len(lat_idx), len(lon_idx)), dtype=np.float64)
+            v_acc = np.zeros_like(u_acc)
+            cnt = np.zeros_like(u_acc)
+            for ti in t_indices:
+                for di_out, di_src in enumerate(d_indices):
+                    u_raw = np.ma.filled(
+                        ds.variables["water_u"][ti, di_src, lat_idx[0] : lat_idx[-1] + 1, lon_idx[0] : lon_idx[-1] + 1],
+                        np.nan,
+                    )
+                    v_raw = np.ma.filled(
+                        ds.variables["water_v"][ti, di_src, lat_idx[0] : lat_idx[-1] + 1, lon_idx[0] : lon_idx[-1] + 1],
+                        np.nan,
+                    )
+                    ok = np.isfinite(u_raw) & np.isfinite(v_raw) & (np.abs(u_raw) < 5.0) & (np.abs(v_raw) < 5.0)
+                    u_acc[di_out, ok] += u_raw[ok]
+                    v_acc[di_out, ok] += v_raw[ok]
+                    cnt[di_out, ok] += 1.0
+        finally:
+            ds.close()
+
+        u_mean = np.where(cnt > 0, u_acc / np.maximum(1.0, cnt), np.nan).astype(np.float32)
+        v_mean = np.where(cnt > 0, v_acc / np.maximum(1.0, cnt), np.nan).astype(np.float32)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with netCDF4.Dataset(dest, "w") as dst:
+            dst.title = "HYCOM GLBy0.08 4-Season Mean 3D Multi-Depth Ocean Currents"
+            dst.source = HYCOM_GLBY_OPENDAP_URL
+            dst.createDimension("depth", len(sel_depths))
+            dst.createDimension("lat", len(lat_idx))
+            dst.createDimension("lon", len(lon_idx))
+            dst.createVariable("depth", "f4", ("depth",))[:] = sel_depths.astype(np.float32)
+            dst.createVariable("lat", "f4", ("lat",))[:] = lats_all[lat_idx].astype(np.float32)
+            dst.createVariable("lon", "f4", ("lon",))[:] = (lons_all[lon_idx] - 360.0).astype(np.float32)
+            dst.createVariable("water_u", "f4", ("depth", "lat", "lon"), zlib=True, complevel=4, fill_value=np.nan)[:] = u_mean
+            dst.createVariable("water_v", "f4", ("depth", "lat", "lon"), zlib=True, complevel=4, fill_value=np.nan)[:] = v_mean
+
+    grid = load_hycom_3d_currents(dest)
+    print(f"  Verified HYCOM 3D grid: shape={grid.u_m_s.shape}, depths={grid.depths_m.tolist()}")
+    return dest
+
+
+def fetch_coastline_10m(
+    dest: Path,
+    bounds: tuple[float, float, float, float] = CARIBBEAN_BOUNDS,
+    force: bool = False,
+) -> Path:
+    """Clip and cache Natural Earth 10m vector land polygons for Caribbean/W-Atlantic masking."""
+    from src.modules.coastline import CoastlineMask, export_caribbean_coastline_geojson
+
+    if dest.exists() and not force:
+        print(f"Using existing 10m vector coastline GeoJSON: {dest}")
+    else:
+        lat_min, lat_max, lon_min, lon_max = bounds
+        print(f"Exporting Natural Earth 10m vector coastline -> {dest} ...")
+        export_caribbean_coastline_geojson(dest, bounds=(lon_min, lat_min, lon_max, lat_max))
+
+    mask = CoastlineMask.from_geojson(dest)
+    print(f"  Verified 10m vector coastline: {len(mask.polygons)} land polygons")
+    return dest
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Fetch NOAA ETOPO1 bathymetry, IBTrACS tracks, and AOML surface current climatology."
+        description="Fetch NOAA ETOPO bathymetry, IBTrACS tracks, AOML/HYCOM currents, and 10m coastlines."
     )
     parser.add_argument("--out-dir", default="data/raw/environmental")
     parser.add_argument(
@@ -219,6 +311,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-etopo2022", action="store_true", help="Skip ETOPO 2022 30s bathymetry download.")
     parser.add_argument("--skip-ibtracs", action="store_true", help="Skip IBTrACS download.")
     parser.add_argument("--skip-currents", action="store_true", help="Skip AOML monthly currents download.")
+    parser.add_argument("--skip-hycom", action="store_true", help="Skip HYCOM 3D multi-depth currents download.")
+    parser.add_argument("--skip-coastline", action="store_true", help="Skip Natural Earth 10m vector coastline export.")
     parser.add_argument("--force", action="store_true", help="Re-download files even if cached locally.")
     args = parser.parse_args(argv)
 
@@ -233,6 +327,10 @@ def main(argv: list[str] | None = None) -> int:
         fetch_ibtracs(out_dir / "ibtracs.NA.list.v04r01.csv", force=args.force)
     if not args.skip_currents:
         fetch_ocean_currents(out_dir / "caribbean_currents_monthly.nc", bounds=bounds, force=args.force)
+    if not args.skip_hycom:
+        fetch_hycom_3d_currents(out_dir / "caribbean_hycom_3d_currents.nc", bounds=bounds, force=args.force)
+    if not args.skip_coastline:
+        fetch_coastline_10m(out_dir / "caribbean_coastline_10m.geojson", bounds=bounds, force=args.force)
 
     return 0
 

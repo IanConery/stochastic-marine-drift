@@ -12,6 +12,7 @@ from src.models.classifiers import (
     run_noaa_hazard_classification,
     run_scenario_weighting_and_ensembles,
 )
+from src.modules.data_loaders import resolve_data_path
 
 
 def test_scenario_weighting_synthetic():
@@ -89,6 +90,9 @@ def test_fate_and_noaa_hazard_classifiers_synthetic():
     fate_res = run_historical_fate_classification(wiki)
     assert len(fate_res["multiclass_metrics_df"]) == 5
     assert len(fate_res["binary_reef_metrics_df"]) == 5
+    assert len(fate_res["pre_loss_multiclass_metrics_df"]) == 5
+    assert len(fate_res["pre_loss_binary_reef_metrics_df"]) == 5
+    assert "etopo_depth_m" not in fate_res["pre_loss_features"]
     assert fate_res["binary_reef_metrics_df"]["roc_auc"].max() > 0.70
 
     cats = rng.choice(["dangerous_wreck", "non_dangerous_wreck", "wreck_showing_hull"], size=n)
@@ -110,13 +114,19 @@ def test_fate_and_noaa_hazard_classifiers_synthetic():
 
 
 @pytest.mark.skipif(
-    not Path("data/raw/environmental/ibtracs.NA.list.v04r01.csv").exists(),
+    not resolve_data_path("data/raw/environmental/ibtracs.NA.list.v04r01.csv").exists(),
     reason="Local IBTrACS CSV not downloaded",
 )
 def test_convoy_gnn_real_ibtracs_out_of_sample_validation(tmp_path: Path):
     """Verify Convoy GNN trains on pre-2010 real IBTrACS storms and generalizes to post-2010 storms."""
     evaluator = ConvoyCohesionEvaluator()
-    losses = train_convoy_gnn(evaluator, epochs=15, lr=0.015, save_path=str(tmp_path / "gnn.pt"))
+    losses = train_convoy_gnn(
+        evaluator,
+        epochs=15,
+        lr=0.015,
+        save_path=str(tmp_path / "gnn.pt"),
+        ibtracs_path=str(resolve_data_path("data/raw/environmental/ibtracs.NA.list.v04r01.csv")),
+    )
     assert losses[-1] < losses[0]
     assert getattr(evaluator, "last_train_scenes", 0) >= 10
     assert getattr(evaluator, "last_val_scenes", 0) >= 4

@@ -44,18 +44,14 @@ def lat_lon_to_meters_offsets(
 ) -> Tuple[float, float]:
     """Convert coordinates (lat, lon) to meter offsets (dx East, dy North) from reference point.
 
-    Args:
-        lat: Latitude in decimal degrees.
-        lon: Longitude in decimal degrees.
-        reference_lat: Reference base latitude in decimal degrees.
-        reference_lon: Reference base longitude in decimal degrees.
-
-    Returns:
-        Tuple of (dx_meters, dy_meters).
+    Wraps longitude differences across the +/-180 deg antimeridian and evaluates meridian
+    convergence at the midpoint latitude ``0.5 * (lat + reference_lat)``.
     """
     dy_meters = (lat - reference_lat) * METERS_PER_DEGREE_LAT
-    cos_lat = math.cos(math.radians(reference_lat))
-    dx_meters = (lon - reference_lon) * METERS_PER_DEGREE_LAT * cos_lat
+    mid_lat = 0.5 * (lat + reference_lat)
+    cos_lat = max(1e-6, abs(math.cos(math.radians(mid_lat))))
+    dlon_deg = ((lon - reference_lon + 180.0) % 360.0) - 180.0
+    dx_meters = dlon_deg * METERS_PER_DEGREE_LAT * cos_lat
     return dx_meters, dy_meters
 
 

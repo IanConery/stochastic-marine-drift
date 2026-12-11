@@ -58,6 +58,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--draft-url", type=str, default=None, help="Draft YAML dossier from a Wikipedia or archival URL.")
     p.add_argument("--draft-text", type=str, default=None, help="Draft YAML dossier from a local archival text file.")
     p.add_argument("--use-llm", action="store_true", help="Use local OpenAI-compatible LLM during text/URL drafting.")
+    p.add_argument("--offline", action="store_true", help="Disable live ERA5/20CRv3 reanalysis network calls during dossier drafting.")
     p.add_argument("--save-dossier", type=str, default=None, help="Output YAML path for a drafted dossier.")
     p.add_argument("--run", action="store_true", help="Also execute simulation immediately after drafting a dossier.")
     p.add_argument("--particles", type=int, default=80, help="Monte Carlo ensemble size per case (default: 80).")
@@ -67,6 +68,12 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--html", type=str, default=None, help="Path to write standalone interactive Leaflet HTML map.")
     p.add_argument("--geojson", type=str, default=None, help="Path to write GeoJSON FeatureCollection of HPD contours.")
     p.add_argument("--summary-json", type=str, default=None, help="Path to write JSON summary report.")
+    p.add_argument(
+        "--out-dir",
+        type=str,
+        default=None,
+        help="Optional directory to write standard atlas/GeoJSON/summary artifacts when --html/--geojson/--summary-json are omitted.",
+    )
     p.add_argument("--title", type=str, default="Stochastic Marine Drift — Shipwreck Search Atlas")
     return p.parse_args()
 
@@ -76,14 +83,20 @@ def main() -> int:
     dossiers: List[WreckCaseDossier] = []
 
     # 1. Optional archival intake drafting mode
+    allow_net = not args.offline
     drafted: WreckCaseDossier | None = None
     if args.draft_name:
-        drafted = draft_dossier_from_name(args.draft_name)
+        drafted = draft_dossier_from_name(args.draft_name, allow_reanalysis_network=allow_net)
     elif args.draft_url:
-        drafted = draft_dossier_from_url(args.draft_url, use_llm=args.use_llm)
+        drafted = draft_dossier_from_url(args.draft_url, use_llm=args.use_llm, allow_reanalysis_network=allow_net)
     elif args.draft_text:
         txt = Path(args.draft_text).read_text(encoding="utf-8")
-        drafted = draft_dossier_from_text(txt, source_ref=args.draft_text, use_llm=args.use_llm)
+        drafted = draft_dossier_from_text(
+            txt,
+            source_ref=args.draft_text,
+            use_llm=args.use_llm,
+            allow_reanalysis_network=allow_net,
+        )
 
     if drafted is not None:
         if args.save_dossier:
@@ -134,20 +147,30 @@ def main() -> int:
         )
 
     # 4. Write outputs
-    if args.geojson:
+    html_out = args.html
+    geojson_out = args.geojson
+    summary_out = args.summary_json
+    if args.out_dir:
+        od = Path(args.out_dir)
+        prefix = "missing_wrecks" if args.all_missing else ("benchmarks" if args.all_benchmarks else "search")
+        html_out = html_out or str(od / f"{prefix}_atlas.html")
+        geojson_out = geojson_out or str(od / f"{prefix}_search_polygons.geojson")
+        summary_out = summary_out or str(od / f"{prefix}_summary.json")
+
+    if geojson_out:
         gj = runner.to_geojson(results)
-        gj_path = Path(args.geojson)
+        gj_path = Path(geojson_out)
         gj_path.parent.mkdir(parents=True, exist_ok=True)
         gj_path.write_text(json.dumps(gj, indent=2), encoding="utf-8")
         print(f"[out] GeoJSON ({len(gj['features'])} features) -> {gj_path}")
 
-    if args.html:
-        html_path = render_search_map_html(results, args.html, title=args.title)
+    if html_out:
+        html_path = render_search_map_html(results, html_out, title=args.title)
         print(f"[out] Interactive Leaflet HTML map -> {html_path}")
 
-    if args.summary_json:
+    if summary_out:
         summary = runner.generate_suite_report(results)
-        sum_path = Path(args.summary_json)
+        sum_path = Path(summary_out)
         sum_path.parent.mkdir(parents=True, exist_ok=True)
         sum_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
         print(f"[out] JSON summary -> {sum_path}")

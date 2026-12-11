@@ -161,25 +161,18 @@ def perturb_wind_vector(
     weibull_shape: float = 2.0,
     turbulence_intensity: float = 0.15,
     direction_noise_std_deg: float = 8.0,
+    dt_seconds: float = 600.0,
     rng: Optional[np.random.Generator] = None,
 ) -> Tuple[float, float]:
     """Generate a stochastically perturbed wind vector integrating Weibull turbulence and coastal breeze.
 
-    Args:
-        u10: Baseline eastward wind component in m/s.
-        v10: Baseline northward wind component in m/s.
-        dist_to_coast_km: Distance to coast in km (if near island).
-        coast_onshore_heading_deg: Normal vector heading pointing inland (degrees).
-        local_solar_hour: Hour of day in local time [0, 24).
-        weibull_shape: Weibull shape parameter k for gust speed.
-        turbulence_intensity: Fractional turbulence intensity.
-        direction_noise_std_deg: Gaussian standard deviation for turbulent directional veer.
-        rng: Optional numpy Generator for reproducibility.
-
-    Returns:
-        Tuple of (u_perturbed, v_perturbed) in m/s.
+    Step-averaged sub-grid gust amplitude scales by ``sqrt(600 / dt_seconds)`` (bounded to ``[0.4, 1.8]``)
+    so cumulative horizontal gust diffusion remains consistent across integration step sizes.
     """
     gen = rng if rng is not None else np.random.default_rng()
+    dt_scale = min(1.8, max(0.4, math.sqrt(600.0 / max(30.0, float(dt_seconds)))))
+    eff_turb = turbulence_intensity * dt_scale
+    eff_dir_std = direction_noise_std_deg * dt_scale
 
     # 1. Decompose into baseline speed and direction
     base_speed, base_dir = wind_speed_and_direction(u10, v10)
@@ -188,9 +181,9 @@ def perturb_wind_vector(
     else:
         # 2. Apply Weibull turbulence to speed and Gaussian noise to direction
         turb_speed = sample_weibull_turbulence(
-            base_speed, weibull_shape=weibull_shape, turbulence_intensity=turbulence_intensity, rng=gen
+            base_speed, weibull_shape=weibull_shape, turbulence_intensity=eff_turb, rng=gen
         )
-        dir_offset = gen.normal(loc=0.0, scale=direction_noise_std_deg)
+        dir_offset = gen.normal(loc=0.0, scale=eff_dir_std)
         turb_dir = (base_dir + dir_offset) % 360.0
 
         u_synoptic, v_synoptic = wind_components_from_speed_dir(turb_speed, turb_dir)

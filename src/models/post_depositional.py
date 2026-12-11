@@ -3,9 +3,10 @@
 from dataclasses import dataclass, field
 import json
 import math
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from src.models.debris_field import generate_confidence_ellipse_points
+from src.modules.coastline import get_cached_coastline_mask
 from src.modules.extreme_event import TropicalCyclone
 from src.utils.geo import (
     haversine_distance_m,
@@ -296,6 +297,7 @@ class PostDepositionalDispersalModel:
         water_depth_m: float,
         year_of_loss: int,
         historical_storms: List[TropicalCyclone],
+        coastline_mask: Optional[Any] = None,
     ) -> PostDepositionalSiteState:
         """Replay historical tropical cyclones from loss year to present, simulating seafloor dispersal.
 
@@ -323,6 +325,7 @@ class PostDepositionalDispersalModel:
 
         cur_dx_m = 0.0
         cur_dy_m = 0.0
+        coast_mask = coastline_mask if coastline_mask is not None else get_cached_coastline_mask()
 
         for cyclone in historical_storms:
             if cyclone.year < year_of_loss:
@@ -336,13 +339,13 @@ class PostDepositionalDispersalModel:
             if dist_km > 150.0:
                 continue
 
-            # 1. Compute surface wind and parametric wave field at site
+            # 1. Compute surface wind and depth-limited breaking wave field at site (Miche / McCowan Hs <= 0.78 * d)
             u_w, v_w, _ = cyclone.evaluate_at_point(site.touchdown_lat, site.touchdown_lon)
             wind_speed = math.hypot(u_w, v_w)
 
-            # Significant wave height from wind duration/fetch scaling
-            hs = min(14.0, 0.24 * (wind_speed**1.2))
-            tp = max(6.0, 4.0 * math.sqrt(hs))
+            hs_open = min(14.0, 0.24 * (wind_speed**1.2))
+            hs = min(hs_open, 0.78 * max(0.5, water_depth_m))
+            tp = max(5.0, min(15.0, 4.2 * math.sqrt(max(0.2, hs_open))))
 
             # 2. Bottom orbital velocity at water_depth_m
             ub = compute_bottom_orbital_velocity(
@@ -365,17 +368,35 @@ class PostDepositionalDispersalModel:
             step_scour_m = 0.0
 
             if is_mobilized:
-                # Effective duration of peak storm surge (approx. 4 to 8 hours)
+                # Net storm bedload transport driven by bottom storm-surge drift + asymmetric wave skewness
+                # above critical mobilization velocity (avoiding treating sinusoidal ub as steady current).
                 surge_duration_s = 6.0 * 3600.0
-                step_disp_m = ub * surge_duration_s * self.artifact_drag_factor
+                u_bottom_surge = 0.015 * wind_speed * math.exp(-water_depth_m / 35.0)
+                excess_ub = max(0.0, ub - self.coin_mobilization_threshold_ms)
+                shields_gain = ub / max(0.25, self.coin_mobilization_threshold_ms)
+                net_bedload_ms = self.artifact_drag_factor * (u_bottom_surge + 0.35 * excess_ub) * shields_gain
+                step_disp_m = min(250.0, surge_duration_s * net_bedload_ms)
 
                 rad = math.radians(surge_heading_deg)
-                cur_dx_m += step_disp_m * math.sin(rad)
-                cur_dy_m += step_disp_m * math.cos(rad)
+                cand_dx = cur_dx_m + step_disp_m * math.sin(rad)
+                cand_dy = cur_dy_m + step_disp_m * math.cos(rad)
+                if coast_mask is not None:
+                    dlat_prev, dlon_prev = meters_to_lat_lon_offsets(cur_dx_m, cur_dy_m, site.touchdown_lat)
+                    dlat_cand, dlon_cand = meters_to_lat_lon_offsets(cand_dx, cand_dy, site.touchdown_lat)
+                    la_prev, lo_prev = site.touchdown_lat + dlat_prev, site.touchdown_lon + dlon_prev
+                    la_cand, lo_cand = site.touchdown_lat + dlat_cand, site.touchdown_lon + dlon_cand
+                    if not coast_mask.is_land(la_prev, lo_prev) and coast_mask.segment_crosses_land(
+                        la_prev, lo_prev, la_cand, lo_cand
+                    ):
+                        step_disp_m = 0.0
+                    else:
+                        cur_dx_m, cur_dy_m = cand_dx, cand_dy
+                else:
+                    cur_dx_m, cur_dy_m = cand_dx, cand_dy
 
                 # Expand scatter dispersal ellipse
-                site.scatter_semi_major_m += step_disp_m * 0.25
-                site.scatter_semi_minor_m += step_disp_m * 0.10
+                site.scatter_semi_major_m += max(2.0, step_disp_m * 0.30)
+                site.scatter_semi_minor_m += max(1.0, step_disp_m * 0.12)
                 site.scatter_orientation_deg = surge_heading_deg
 
                 # Heavy ballast mound scour depression

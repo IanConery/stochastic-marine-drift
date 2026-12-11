@@ -21,6 +21,8 @@ class ReverseDriftVectorField(nn.Module):
         env_dim: int = 6,
         hidden_dim: int = 64,
         max_speed_ms: float = 3.087,
+        downwind_leeway_slope: float = 0.032,
+        crosswind_leeway_slope: float = 0.004,
     ) -> None:
         """Initialize the reverse vector field module.
 
@@ -29,11 +31,15 @@ class ReverseDriftVectorField(nn.Module):
             env_dim: Dimension of environmental forcing inputs [u_wind, v_wind, u_curr, v_curr, u_stk, v_stk].
             hidden_dim: Number of hidden units in MLP layers.
             max_speed_ms: Vessel physical speed limit in m/s (default: ~6.0 knots = 3.087 m/s).
+            downwind_leeway_slope: Vessel downwind leeway coefficient (fraction of 10 m wind).
+            crosswind_leeway_slope: Vessel mean crosswind leeway coefficient.
         """
         super().__init__()
         self.state_dim = state_dim
         self.env_dim = env_dim
         self.max_speed_ms = max_speed_ms
+        self.downwind_leeway_slope = downwind_leeway_slope
+        self.crosswind_leeway_slope = crosswind_leeway_slope
         # Characteristic spatial (10 km) and temporal (1 hr) scales to avoid Tanh saturation
         self.spatial_scale_m = 10000.0
         self.time_scale_s = 3600.0
@@ -53,6 +59,32 @@ class ReverseDriftVectorField(nn.Module):
         nn.init.xavier_uniform_(self.net[-1].weight, gain=0.1)
         nn.init.zeros_(self.net[-1].bias)
 
+    def _normalize_env(self, u_env: torch.Tensor) -> torch.Tensor:
+        """Scale environmental velocities to O(1) dimensionless inputs to prevent Tanh saturation."""
+        if u_env.shape[-1] == 6:
+            scales = u_env.new_tensor([20.0, 20.0, 1.5, 1.5, 0.5, 0.5])
+            return u_env / scales
+        return u_env / 10.0
+
+    def physics_baseline_velocity(self, u_env: torch.Tensor, ref_x: torch.Tensor) -> torch.Tensor:
+        """Compute physical reverse-time drift velocity -(V_current + V_stokes + V_leeway)."""
+        if u_env.shape[-1] >= 2:
+            u_w = u_env[:, 0:1]
+            v_w = u_env[:, 1:2]
+            u_leeway = self.downwind_leeway_slope * u_w + self.crosswind_leeway_slope * v_w
+            v_leeway = self.downwind_leeway_slope * v_w - self.crosswind_leeway_slope * u_w
+            v_leeway_vec = torch.cat([u_leeway, v_leeway], dim=-1)
+        else:
+            v_leeway_vec = torch.zeros_like(ref_x)
+
+        if u_env.shape[-1] >= 6:
+            return -(u_env[:, 2:4] + u_env[:, 4:6] + v_leeway_vec)
+        if u_env.shape[-1] >= 4:
+            return -(u_env[:, 2:4] + v_leeway_vec)
+        if u_env.shape[-1] >= 2:
+            return -v_leeway_vec
+        return torch.zeros_like(ref_x)
+
     def raw_velocity(
         self,
         x: torch.Tensor,
@@ -62,18 +94,10 @@ class ReverseDriftVectorField(nn.Module):
         """Compute unclipped effective reverse velocity before soft-clipping."""
         x_norm = x / self.spatial_scale_m
         t_norm = t / self.time_scale_s
-        inp = torch.cat([x_norm, t_norm, u_env], dim=-1)
+        u_norm = self._normalize_env(u_env)
+        inp = torch.cat([x_norm, t_norm, u_norm], dim=-1)
         v_raw = self.net(inp)
-
-        # Baseline physical reverse velocity: inverting environmental currents
-        # u_env[:, 2:4] is [u_curr, v_curr], u_env[:, 4:6] is [u_stokes, v_stokes]
-        if u_env.shape[-1] >= 6:
-            u_baseline = -(u_env[:, 2:4] + u_env[:, 4:6])
-        elif u_env.shape[-1] >= 4:
-            u_baseline = -u_env[:, 2:4]
-        else:
-            u_baseline = torch.zeros_like(x)
-
+        u_baseline = self.physics_baseline_velocity(u_env, x)
         return v_raw + u_baseline
 
     def forward(
@@ -187,11 +211,18 @@ class PhysicsInformedNeuralODE(nn.Module):
         self.lambda_ns = lambda_ns
         self.lambda_speed = lambda_speed
 
+        cwl_slope = (
+            profile.crosswind_leeway_slope
+            if profile.crosswind_leeway_slope > 0.0
+            else profile.downwind_leeway_slope * 0.12
+        )
         self.vector_field = ReverseDriftVectorField(
             state_dim=2,
             env_dim=6,
             hidden_dim=hidden_dim,
             max_speed_ms=self.max_speed_ms,
+            downwind_leeway_slope=profile.downwind_leeway_slope,
+            crosswind_leeway_slope=cwl_slope,
         )
         self.solver = ContinuousODESolver()
 
@@ -274,21 +305,41 @@ class PhysicsInformedNeuralODE(nn.Module):
         Returns:
             Dict containing 'loss_data', 'loss_ns', 'loss_speed', and 'loss_total'.
         """
-        # 1. Data loss
+        # 1. Dimensionless data loss scaled by trajectory characteristic extent
         if target_trajectory is not None:
-            loss_data = nn.functional.mse_loss(pred_trajectory, target_trajectory)
+            l_scale = max(50.0, float(torch.max(torch.abs(target_trajectory)).detach().item()))
+            loss_data = nn.functional.mse_loss(pred_trajectory / l_scale, target_trajectory / l_scale)
         else:
             loss_data = torch.tensor(0.0, device=pred_trajectory.device)
 
-        # 2. Navier-Stokes divergence loss sampled across trajectory midpoints
-        mid_idx = len(t_span) // 2
-        x_sample = pred_trajectory[mid_idx]
-        t_sample = t_span[mid_idx].unsqueeze(0).expand(x_sample.shape[0], 1)
-        loss_ns = self.compute_ns_divergence_loss(x_sample, t_sample, u_env)
+        # 2. Dimensionless physics residual across all collocation points:
+        #    (a) kinematic drift residual ||V_theta - V_phys||^2 / V_max^2
+        #    (b) time-scaled divergence smoothness (T_0 * div(V))^2
+        num_steps, batch_sz, state_d = pred_trajectory.shape
+        x_all = pred_trajectory.reshape(num_steps * batch_sz, state_d)
+        t_all = (
+            t_span.view(num_steps, 1, 1)
+            .expand(num_steps, batch_sz, 1)
+            .reshape(num_steps * batch_sz, 1)
+        )
+        u_all = (
+            u_env.unsqueeze(0)
+            .expand(num_steps, batch_sz, u_env.shape[-1])
+            .reshape(num_steps * batch_sz, u_env.shape[-1])
+        )
 
-        # 3. Speed bounding loss evaluated on unclipped velocity so gradient pressure is active
-        raw_velocities = self.vector_field.raw_velocity(x_sample, t_sample, u_env)
-        loss_speed = self.compute_speed_penalty(raw_velocities)
+        v_pred_all = self.vector_field(x_all, t_all, u_all)
+        v_phys_all = self.vector_field.physics_baseline_velocity(u_all, x_all)
+        v_max_sq = max(1e-3, self.max_speed_ms**2)
+        kinematic_residual = torch.mean((v_pred_all - v_phys_all) ** 2) / v_max_sq
+
+        div_raw = self.compute_ns_divergence_loss(x_all, t_all, u_all)
+        div_dimensionless = (self.vector_field.time_scale_s**2) * div_raw
+        loss_ns = 0.25 * kinematic_residual + div_dimensionless
+
+        # 3. Dimensionless speed ceiling penalty evaluated on unclipped velocity across trajectory
+        raw_velocities = self.vector_field.raw_velocity(x_all, t_all, u_all)
+        loss_speed = self.compute_speed_penalty(raw_velocities) / v_max_sq
 
         loss_total = loss_data + self.lambda_ns * loss_ns + self.lambda_speed * loss_speed
 

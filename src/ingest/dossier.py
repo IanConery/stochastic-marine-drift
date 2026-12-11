@@ -1,17 +1,24 @@
 """Auditable YAML case dossier schema connecting archival records to the bi-directional search engine."""
 
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 import yaml
 
-from src.agents.schemas import EpistemicPrior
-from src.models.bidirectional_search import DownstreamEvidence
-from src.models.validation import FLOATING_DEBRIS_PROFILE, HistoricalWreckTarget
+from src.ingest.schemas import EpistemicPrior
 from src.modules.extreme_event import TropicalCyclone
-from src.profiles.presets import get_vessel_profile, profile_from_physical_dimensions
+from src.profiles.presets import (
+    FLOATING_DEBRIS_PROFILE,
+    PRESETS,
+    get_vessel_profile,
+    profile_from_physical_dimensions,
+)
 from src.profiles.vessel_class import RigType, VesselProfile
+
+if TYPE_CHECKING:
+    from src.models.validation import HistoricalWreckTarget
 
 
 class VesselDimensionsSpec(BaseModel):
@@ -34,9 +41,55 @@ class VesselDimensionsSpec(BaseModel):
         """Build a calibrated VesselProfile from explicit dimensions or a named preset."""
         if self.preset_name:
             try:
-                return get_vessel_profile(self.preset_name)
-            except KeyError:
-                pass
+                base = get_vessel_profile(self.preset_name)
+            except KeyError as exc:
+                raise ValueError(
+                    f"Unknown vessel preset '{self.preset_name}'. "
+                    f"Valid presets: {sorted(PRESETS.keys())}"
+                ) from exc
+
+            explicit = self.model_fields_set - {"preset_name"}
+            if not explicit:
+                return base
+
+            overrides: Dict[str, Any] = {}
+            field_map = {
+                "length_m": ("length_m", self.length_m),
+                "beam_m": ("beam_m", self.beam_m),
+                "draft_m": ("draft_meters", self.draft_m),
+                "freeboard_m": ("freeboard_meters", self.freeboard_m),
+                "displacement_tonnes": ("displacement_tonnes", self.displacement_tonnes),
+                "superstructure_or_rig_height_m": (
+                    "superstructure_or_rig_height_m",
+                    self.superstructure_or_rig_height_m,
+                ),
+                "rig_solidity": ("rig_solidity", self.rig_solidity),
+                "hull_material": ("hull_material", self.hull_material),
+                "is_modern": ("is_modern", self.is_modern),
+                "mast_count": ("mast_count", self.mast_count),
+                "rig_type": ("rig_type", RigType(self.rig_type)),
+            }
+            for src_key in explicit:
+                if src_key in field_map:
+                    dst_key, val = field_map[src_key]
+                    overrides[dst_key] = val
+
+            merged = replace(base, **overrides)
+            windage_keys = {
+                "draft_m",
+                "freeboard_m",
+                "superstructure_or_rig_height_m",
+                "rig_solidity",
+                "is_modern",
+            }
+            if explicit & windage_keys and base.windage_ratio > 0:
+                scaled_dwl = round(
+                    min(0.085, max(0.010, base.downwind_leeway_slope * (merged.windage_ratio / base.windage_ratio))),
+                    4,
+                )
+                merged = replace(merged, downwind_leeway_slope=scaled_dwl)
+            return merged
+
         return profile_from_physical_dimensions(
             class_name=class_name,
             length_m=self.length_m,
@@ -144,8 +197,11 @@ class WreckCaseDossier(BaseModel):
     downstream_evidence: Optional[DownstreamEvidenceSpec] = None
     ground_truth: Optional[GroundTruthSpec] = None
 
-    def to_historical_wreck_target(self) -> HistoricalWreckTarget:
+    def to_historical_wreck_target(self) -> "HistoricalWreckTarget":
         """Convert dossier into a HistoricalWreckTarget ready for HistoricalBenchmarkRunner."""
+        from src.models.bidirectional_search import DownstreamEvidence
+        from src.models.validation import HistoricalWreckTarget
+
         profile = self.vessel.to_vessel_profile(class_name=self.case_id)
         prior = EpistemicPrior(
             source_credibility_tier=self.lkp.credibility_tier,

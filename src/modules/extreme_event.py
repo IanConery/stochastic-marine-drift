@@ -68,14 +68,18 @@ class TropicalCyclone:
     inflow_angle_deg: float = 20.0
 
     def holland_b_parameter(self) -> float:
-        """Calculate the Holland shape parameter B.
+        """Calculate the Holland shape parameter B from symmetric rotational V_max.
 
-        Formula: B = (rho_air * e * V_max^2) / (100 * delta_P)
+        IBTrACS ``v_max_m_s`` represents total 10 m peak wind (rotational + ~0.55 * translation).
+        Subtracting the translational component before fitting B avoids double-counting forward
+        motion when translational asymmetry is added in ``evaluate_at_point``.
         Physically bounded between 1.0 and 2.5 (Holland, 1980).
         """
         delta_p = max(5.0, self.p_ambient_hpa - self.p_central_hpa)
         delta_p_pa = delta_p * 100.0  # Convert hPa to Pa
-        b = (RHO_AIR * math.e * (self.v_max_m_s**2)) / delta_p_pa
+        v_trans = math.hypot(self.u_trans_m_s, self.v_trans_m_s)
+        v_rot_max = max(5.0, self.v_max_m_s - 0.55 * v_trans)
+        b = (RHO_AIR * math.e * (v_rot_max**2)) / delta_p_pa
         return min(max(b, 1.0), 2.5)
 
     def evaluate_at_point(
@@ -198,11 +202,13 @@ class StormTrack:
             if ta <= elapsed_hours <= tb:
                 span = max(1e-6, tb - ta)
                 w = (elapsed_hours - ta) / span
+                dlon = ((cb.eye_lon - ca.eye_lon + 180.0) % 360.0) - 180.0
+                interp_lon = ((ca.eye_lon + w * dlon + 180.0) % 360.0) - 180.0
                 return TropicalCyclone(
                     storm_name=self.storm_name,
                     year=self.year,
                     eye_lat=ca.eye_lat + w * (cb.eye_lat - ca.eye_lat),
-                    eye_lon=ca.eye_lon + w * (cb.eye_lon - ca.eye_lon),
+                    eye_lon=interp_lon,
                     v_max_m_s=ca.v_max_m_s + w * (cb.v_max_m_s - ca.v_max_m_s),
                     p_central_hpa=ca.p_central_hpa + w * (cb.p_central_hpa - ca.p_central_hpa),
                     p_ambient_hpa=ca.p_ambient_hpa,
@@ -285,3 +291,54 @@ class StormTrack:
                 ),
             ))
         return cls(storm_name=storm_name, year=year, waypoints=tuple(enriched))
+
+
+def cyclone_eye_distance_and_rmw_km(
+    cyclone: Optional[TropicalCyclone | StormTrack],
+    target_lat: float,
+    target_lon: float,
+    elapsed_hours: float = 0.0,
+) -> Optional[Tuple[float, float]]:
+    """Return ``(distance_to_eye_km, r_max_km)`` for a active cyclone or moving StormTrack at ``elapsed_hours``."""
+    if cyclone is None:
+        return None
+    if isinstance(cyclone, StormTrack):
+        snap = cyclone.snapshot_at(elapsed_hours)
+    else:
+        snap = cyclone.at_elapsed_hours(elapsed_hours)
+    if snap is None:
+        return None
+    r_km, _ = haversine_distance_and_bearing(snap.eye_lat, snap.eye_lon, target_lat, target_lon)
+    return float(r_km), max(5.0, float(snap.r_max_km))
+
+
+def blend_cyclone_and_ambient_wind(
+    u_ambient: float,
+    v_ambient: float,
+    u_cyclone: float,
+    v_cyclone: float,
+    dist_to_eye_km: float,
+    r_max_km: float = 35.0,
+) -> Tuple[float, float]:
+    """Radially blend parametric Holland inner-core vortex winds into outer synoptic/reanalysis ambient winds.
+
+    Within ``r <= 3 * R_max`` the vortex dominates completely (alpha = 1.0), avoiding double-counting
+    ERA5/20CRv3 or archival synoptic background winds inside the eyewall. Between ``3 * R_max`` and
+    ``8 * R_max``, a smooth cosine taper transitions seamlessly to ``(u_ambient, v_ambient)``.
+    """
+    if u_cyclone == 0.0 and v_cyclone == 0.0:
+        return float(u_ambient), float(v_ambient)
+    rmw = max(5.0, float(r_max_km))
+    r_inner = 3.0 * rmw
+    r_outer = 8.0 * rmw
+    if dist_to_eye_km <= r_inner:
+        alpha = 1.0
+    elif dist_to_eye_km >= r_outer:
+        alpha = 0.0
+    else:
+        frac = (dist_to_eye_km - r_inner) / (r_outer - r_inner)
+        alpha = 0.5 * (1.0 + math.cos(math.pi * frac))
+    return (
+        float(alpha * u_cyclone + (1.0 - alpha) * u_ambient),
+        float(alpha * v_cyclone + (1.0 - alpha) * v_ambient),
+    )

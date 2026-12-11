@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 import math
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -134,19 +134,48 @@ def interpolate_current_with_depth(
     return u, v
 
 
+def _climatological_zonal_wind(latitude_deg: float) -> Tuple[float, float]:
+    """Return latitude-dependent baseline 10 m wind (u10_clim, v10_clim) in m/s.
+
+    Tropical trade-wind belt (|lat| <= 24 deg): steady ENE/ESE trades (-6.0, -1.5 * sign(lat)).
+    Subtropical horse-latitude transition (24 < |lat| < 32 deg): smooth cosine taper across ridge.
+    Mid-latitude westerlies (|lat| >= 32 deg): prevailing WSW westerlies (+4.5, +1.0 * sign(lat)).
+    """
+    abs_lat = abs(latitude_deg)
+    hemi = 1.0 if latitude_deg >= 0.0 else -1.0
+    if abs_lat <= 24.0:
+        return -6.0, -1.5 * hemi
+    if abs_lat >= 32.0:
+        return 4.5, 1.0 * hemi
+    frac = (abs_lat - 24.0) / 8.0
+    w_trade = 0.5 * (1.0 + math.cos(math.pi * frac))
+    u_c = w_trade * (-6.0) + (1.0 - w_trade) * 4.5
+    v_c = hemi * (w_trade * (-1.5) + (1.0 - w_trade) * 1.0)
+    return u_c, v_c
+
+
 def compute_anomalous_ekman_velocity(
     u10: float,
     v10: float,
     latitude_deg: float,
-    u10_clim: float = -6.0,
-    v10_clim: float = -1.5,
+    u10_clim: Optional[float] = None,
+    v10_clim: Optional[float] = None,
     vertical_eddy_viscosity: float = 0.02,
 ) -> Tuple[float, float]:
-    """Compute anomalous wind-driven Ekman drift above the climatological trade-wind baseline.
+    """Compute anomalous wind-driven Ekman drift above the latitude-dependent climatological wind baseline.
 
     Prevents double-counting steady Ekman transport when the underlying current grid
-    (e.g., NOAA AOML 15 m drogued drifters) already embeds seasonal wind-driven Ekman flow.
+    (e.g., NOAA AOML 15 m drogued drifters) already embeds seasonal wind-driven Ekman flow,
+    while smoothly transitioning from tropical trade winds (|lat| <= 24 deg) across the
+    subtropical ridge to mid-latitude westerlies (|lat| >= 32 deg).
     """
+    if u10_clim is None or v10_clim is None:
+        def_u, def_v = _climatological_zonal_wind(latitude_deg)
+        if u10_clim is None:
+            u10_clim = def_u
+        if v10_clim is None:
+            v10_clim = def_v
+
     u_full, v_full = compute_ekman_surface_velocity(
         u10=u10, v10=v10, latitude_deg=latitude_deg, vertical_eddy_viscosity=vertical_eddy_viscosity
     )
@@ -389,6 +418,15 @@ class OceanCurrentGrid:
         v_out = float(w00 * v_fill[i0, j0] + w01 * v_fill[i0, j1] + w10 * v_fill[i1, j0] + w11 * v_fill[i1, j1])
         eu_out = float(w00 * eu_fill[i0, j0] + w01 * eu_fill[i0, j1] + w10 * eu_fill[i1, j0] + w11 * eu_fill[i1, j1])
         ev_out = float(w00 * ev_fill[i0, j0] + w01 * ev_fill[i0, j1] + w10 * ev_fill[i1, j0] + w11 * ev_fill[i1, j1])
+
+        # Smooth cosine blend toward fallback across outer pad margin (no step jump at pad boundary)
+        out_lat = max(0.0, float(self.lats[0]) - lat, lat - float(self.lats[-1]))
+        out_lon = max(0.0, float(self.lons[0]) - lon, lon - float(self.lons[-1]))
+        out_deg = math.hypot(out_lat, out_lon)
+        if out_deg > 0.0 and pad > 0.0:
+            w_in = 0.5 * (1.0 + math.cos(math.pi * min(1.0, out_deg / pad)))
+            u_out = w_in * u_out + (1.0 - w_in) * fallback[0]
+            v_out = w_in * v_out + (1.0 - w_in) * fallback[1]
         return u_out, v_out, eu_out, ev_out
 
     def sample_eddy_std(
@@ -418,3 +456,74 @@ class OceanCurrentGrid:
         """Sample bilinearly interpolated (u, v) ocean surface current in m/s."""
         u, v, _, _ = self.sample_velocity_and_error(lat=lat, lon=lon, month=month, fallback=fallback)
         return u, v
+
+
+class OceanCurrent3DGrid:
+    """3D multi-depth ocean current grid (depth x lat x lon), e.g., HYCOM GLBy0.08 (~9 km).
+
+    Stores one C^0 coastal-attenuated 2D ``OceanCurrentGrid`` per depth level and performs
+    linear interpolation in depth between bracketing levels so 3D water-column descent and
+    ascent resolve baroclinic vertical current shear (Florida Current, Loop Current eddies).
+    """
+
+    def __init__(
+        self,
+        depths_m: np.ndarray,
+        lats: np.ndarray,
+        lons: np.ndarray,
+        u_m_s: np.ndarray,
+        v_m_s: np.ndarray,
+    ) -> None:
+        self.depths_m = np.asarray(depths_m, dtype=np.float64)
+        self.lats = np.asarray(lats, dtype=np.float64)
+        self.lons = np.asarray(lons, dtype=np.float64)
+        u_arr = np.asarray(u_m_s, dtype=np.float64)
+        v_arr = np.asarray(v_m_s, dtype=np.float64)
+
+        if self.depths_m.ndim != 1 or len(self.depths_m) < 2:
+            raise ValueError("OceanCurrent3DGrid requires at least 2 depth levels")
+        if np.any(np.diff(self.depths_m) <= 0):
+            order = np.argsort(self.depths_m)
+            self.depths_m = self.depths_m[order]
+            u_arr = u_arr[order]
+            v_arr = v_arr[order]
+
+        self.u_m_s = u_arr
+        self.v_m_s = v_arr
+        self._level_grids: List[OceanCurrentGrid] = [
+            OceanCurrentGrid(
+                lats=self.lats,
+                lons=self.lons,
+                u_m_s=u_arr[k],
+                v_m_s=v_arr[k],
+                max_coastal_search_deg=0.40,
+                coastal_decay_deg=0.18,
+                includes_climatological_ekman=(float(self.depths_m[k]) <= 25.0),
+            )
+            for k in range(len(self.depths_m))
+        ]
+
+    def sample_velocity_at_depth(
+        self,
+        lat: float,
+        lon: float,
+        depth_m: float,
+        fallback: Tuple[float, float] = (0.0, 0.0),
+    ) -> Tuple[float, float]:
+        """Trilinearly interpolate (u, v) in m/s at (lat, lon, depth_m)."""
+        z = max(0.0, float(depth_m))
+        if z <= float(self.depths_m[0]):
+            return self._level_grids[0].sample_velocity_bilinear(lat, lon, fallback=fallback)
+        if z >= float(self.depths_m[-1]):
+            return self._level_grids[-1].sample_velocity_bilinear(lat, lon, fallback=fallback)
+
+        k1 = int(np.searchsorted(self.depths_m, z))
+        k1 = min(max(k1, 1), len(self.depths_m) - 1)
+        k0 = k1 - 1
+        dz = float(self.depths_m[k1] - self.depths_m[k0])
+        wz = (z - float(self.depths_m[k0])) / dz if dz > 0 else 0.0
+
+        u0, v0 = self._level_grids[k0].sample_velocity_bilinear(lat, lon, fallback=fallback)
+        u1, v1 = self._level_grids[k1].sample_velocity_bilinear(lat, lon, fallback=fallback)
+        return (1.0 - wz) * u0 + wz * u1, (1.0 - wz) * v0 + wz * v1
+

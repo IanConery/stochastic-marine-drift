@@ -124,37 +124,46 @@ def fit_casualty_regimes_pca_kmeans(
     feature_cols: Sequence[str] = REGIME_FEATURE_COLS,
     random_state: int = 42,
 ) -> Dict[str, Any]:
-    """Fit StandardScaler -> PCA -> k-means casualty regimes and engineer cluster/centroid features."""
+    """Fit StandardScaler -> PCA -> k-means casualty regimes strictly on train rows (when partition is present)
+    and project all rows without test-partition leakage.
+    """
     feat_df = prepare_wreck_regime_features(df)
     X_raw = feat_df[list(feature_cols)].to_numpy(dtype=np.float64)
 
+    if "partition" in feat_df.columns and int((feat_df["partition"] == "train").sum()) >= max(n_clusters * 3, 10):
+        fit_mask = (feat_df["partition"] == "train").to_numpy()
+    else:
+        fit_mask = np.ones(len(feat_df), dtype=bool)
+
     scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X_raw)
+    scaler.fit(X_raw[fit_mask])
+    X_scaled = scaler.transform(X_raw)
 
     pca_full = PCA(random_state=random_state)
-    X_pca_full = pca_full.fit_transform(X_scaled)
+    pca_full.fit(X_scaled[fit_mask])
+    X_pca_full = pca_full.transform(X_scaled)
     cum_var = np.cumsum(pca_full.explained_variance_ratio_)
     n_comp_90 = int(np.searchsorted(cum_var, 0.90) + 1)
     n_comp = max(3, min(n_comp_90, X_scaled.shape[1]))
     X_pca = X_pca_full[:, :n_comp]
 
-    k_diag = evaluate_kmeans_k_range(X_pca, random_state=random_state)
+    k_diag = evaluate_kmeans_k_range(X_pca[fit_mask], random_state=random_state)
     km = KMeans(n_clusters=n_clusters, n_init=20, random_state=random_state)
-    regime_labels = km.fit_predict(X_pca)
+    km.fit(X_pca[fit_mask])
+    regime_labels = km.predict(X_pca)
     centroid_dists = km.transform(X_pca)
 
-    # Sort cluster IDs by ascending median water depth for deterministic, interpretable labeling
+    # Sort cluster IDs by ascending median water depth on training partition for deterministic labeling
     tmp = feat_df.copy()
     tmp["_raw_cluster"] = regime_labels
-    order = (
-        tmp.groupby("_raw_cluster")["effective_depth_m"]
-        .median()
-        .sort_values()
-        .index.tolist()
-    )
-    remap = {old: new for new, old in enumerate(order)}
-    ordered_labels = np.array([remap[c] for c in regime_labels], dtype=int)
-    ordered_dists = np.column_stack([centroid_dists[:, old] for old in order])
+    depth_medians = tmp.loc[fit_mask].groupby("_raw_cluster")["effective_depth_m"].median()
+    for cid in range(n_clusters):
+        if cid not in depth_medians.index:
+            depth_medians.loc[cid] = float(tmp["effective_depth_m"].median())
+    order = depth_medians.sort_values().index.tolist()
+    remap = {int(old): new for new, old in enumerate(order)}
+    ordered_labels = np.array([remap[int(c)] for c in regime_labels], dtype=int)
+    ordered_dists = np.column_stack([centroid_dists[:, int(old)] for old in order])
 
     # Name each regime from its physical centroid profile
     tmp["regime_id"] = ordered_labels
@@ -249,15 +258,15 @@ def run_ibtracs_time_series_forecast(
     series_raw = pd.Series(df[target_col].to_numpy(dtype=np.float64), index=pd.DatetimeIndex(df["date"], freq="MS"))
     series_log = np.log1p(np.clip(series_raw, 0.0, None))
 
-    # Classical additive seasonal decomposition (period=12 months)
-    decomp = seasonal_decompose(series_log, model="additive", period=12)
-
-    # Strict temporal train/test split
+    # Strict temporal train/test split (decomposition fitted strictly on training window to prevent test leakage)
     train_mask = df["year"] <= train_end_year
     test_mask = df["year"] > train_end_year
     y_test_raw = series_raw[test_mask.to_numpy()]
     y_train_log = series_log[train_mask.to_numpy()]
     y_test_log = series_log[test_mask.to_numpy()]
+
+    # Classical additive seasonal decomposition on training window only (period=12 months)
+    decomp = seasonal_decompose(y_train_log, model="additive", period=12)
 
     # Training-only monthly seasonal profile (prevents test-period seasonal leakage)
     train_month_means = y_train_log.groupby(y_train_log.index.month).mean()

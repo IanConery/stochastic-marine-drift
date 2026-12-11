@@ -4,18 +4,17 @@ year: 1622
 loss_date_iso: '1622-09-05'
 is_missing_target: false
 description: >-
-  Spanish 3-mast Tierra Firme treasure galleon lost off the Marquesas Keys in
-  the September 5, 1622 hurricane. Verified benchmark dossier with confirmed
-  primary ballast mound coordinates.
+  Spanish 3-mast galleon lost in Marquesas Keys; primary ballast mound and Hawk
+  Channel scatter.
 sources:
   - Archivo General de Indias 1622 survivor depositions
   - Mel Fisher Maritime Heritage Society archaeological site plan
 vessel:
-  preset_name: spanish_galleon_1620
+  preset_name: spanish_galleon
   length_m: 34.0
   beam_m: 10.5
-  draft_m: 4.5
-  freeboard_m: 3.8
+  draft_m: 4.8
+  freeboard_m: 3.5
   displacement_tonnes: 550.0
   superstructure_or_rig_height_m: 26.0
   rig_solidity: 0.28
@@ -24,7 +23,7 @@ vessel:
   mast_count: 3
   rig_type: square
 lkp:
-  lat: 24.306
+  lat: 24.3060
   lon: -82.2519
   location_description: Southern approach to Marquesas Keys, Florida Straits
   anchor_type: lkp
@@ -55,8 +54,8 @@ environment:
     r_max_km: 42.0
 downstream_evidence:
   description: >-
-    5 survivors rescued clinging to Atocha mizzenmast and floating wreckage
-    north of Marquesas Keys (Sept 6, 1622)
+    5 survivors rescued clinging to Atocha mizzenmast & floating wreckage north
+    of Marquesas Keys (Sept 6, 1622)
   lat: 24.64
   lon: -82.27
   hours_after_sink: 3.0

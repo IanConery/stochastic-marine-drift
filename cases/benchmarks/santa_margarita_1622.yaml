@@ -1,0 +1,65 @@
+case_id: santa_margarita_1622
+vessel_name: Santa Margarita
+year: 1622
+loss_date_iso: '1622-09-05'
+is_missing_target: false
+description: >-
+  Consort galleon to Atocha, grounded and disintegrated on the Quicksands 3
+  miles NNW.
+sources:
+  - Archivo General de Indias 1622 survivor depositions
+  - Quicksands archaeological survey records (1980-1982)
+vessel:
+  preset_name: spanish_galleon
+  length_m: 34.0
+  beam_m: 10.5
+  draft_m: 4.8
+  freeboard_m: 3.5
+  displacement_tonnes: 550.0
+  superstructure_or_rig_height_m: 26.0
+  rig_solidity: 0.28
+  hull_material: wood
+  is_modern: false
+  mast_count: 3
+  rig_type: square
+lkp:
+  lat: 24.3010
+  lon: -82.3420
+  location_description: Southern approach to Quicksands, west of Marquesas Keys
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: convoy_survivor_deposition
+  spatial_std_nmi: 3.0
+  temporal_std_hours: 3.0
+  naive_radius_nmi: 20.0
+  drift_duration_hours: 6.5
+  initial_damage_fraction: 0.0
+environment:
+  u10_wind_m_s: 2.0
+  v10_wind_m_s: 8.0
+  u_ocean_current_m_s: 0.20
+  v_ocean_current_m_s: 0.15
+  wave_height_hs_m: 6.5
+  wave_period_tp_s: 10.0
+  water_depth_m: 8.0
+  deep_current_u_m_s: 0.08
+  deep_current_v_m_s: -0.04
+  archival_storm:
+    storm_name: September_1622_Hurricane
+    year: 1622
+    eye_lat: 24.40
+    eye_lon: -82.65
+    v_max_m_s: 52.0
+    p_central_hpa: 942.0
+    r_max_km: 42.0
+downstream_evidence:
+  description: >-
+    Floating timber & survivors sighted drifting NNW across Quicksands toward
+    Dry Tortugas channel
+  lat: 24.66
+  lon: -82.30
+  hours_after_sink: 3.0
+  uncertainty_m: 4000.0
+ground_truth:
+  lat: 24.5567
+  lon: -82.2833

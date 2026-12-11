@@ -23,7 +23,7 @@ import numpy as np
 from scipy.stats import gaussian_kde
 import torch
 
-from src.agents.schemas import EpistemicPrior
+from src.ingest.schemas import EpistemicPrior
 from src.models.backtrack import (
     BacktrackSimulationResult,
     IntersectionResult,
@@ -38,23 +38,36 @@ from src.models.forward_drift import (
 from src.models.foundering import DynamicFounderingModel
 from src.models.inverse_backtracker import DEFAULT_INVERSE_MODEL_PATH, InverseBacktrackModel
 from src.models.neural_ode import PhysicsInformedNeuralODE
+from src.modules.coastline import get_cached_coastline_mask
 from src.modules.collision import BathymetricGrid
-from src.modules.current import OceanCurrentGrid
+from src.modules.current import (
+    OceanCurrent3DGrid,
+    OceanCurrentGrid,
+    compute_total_surface_drift_current,
+)
 from src.modules.data_loaders import (
     DEFAULT_CURRENTS_PATH,
     DEFAULT_ETOPO_PATH,
+    DEFAULT_HYCOM_3D_PATH,
     DEFAULT_IBTRACS_PATH,
     build_ibtracs_storm_track,
     ibtracs_row_to_cyclone,
     load_etopo_bathymetry,
+    load_hycom_3d_currents,
     load_ibtracs_tracks,
     load_ocean_currents,
     resolve_best_bathymetry_path,
     resolve_data_path,
 )
 from src.modules.deep_water import simulate_3d_descent
-from src.modules.extreme_event import StormTrack, TropicalCyclone
-from src.modules.stokes import compute_stokes_drift_vector
+from src.modules.extreme_event import (
+    StormTrack,
+    TropicalCyclone,
+    blend_cyclone_and_ambient_wind,
+    cyclone_eye_distance_and_rmw_km,
+)
+from src.modules.stokes import compute_depth_averaged_stokes_drift
+from src.modules.tides import compute_tidal_epoch_hours
 from src.modules.wind import wind_speed_and_direction
 from src.profiles.vessel_class import VesselProfile
 from src.utils.geo import (
@@ -111,6 +124,19 @@ def get_cached_current_grid(currents_path: str | Path = DEFAULT_CURRENTS_PATH) -
     if not path.exists():
         return None
     grid = load_ocean_currents(path)
+    _ENV_CACHE[key] = grid
+    return grid
+
+
+def get_cached_hycom_3d_grid(hycom_path: str | Path = DEFAULT_HYCOM_3D_PATH) -> Optional[OceanCurrent3DGrid]:
+    """Load and cache the HYCOM GLBy0.08 3D multi-depth current grid if present on disk."""
+    path = resolve_data_path(hycom_path)
+    key = f"hycom3d:{path.resolve()}"
+    if key in _ENV_CACHE:
+        return _ENV_CACHE[key]
+    if not path.exists():
+        return None
+    grid = load_hycom_3d_currents(path)
     _ENV_CACHE[key] = grid
     return grid
 
@@ -230,9 +256,16 @@ def resolve_historical_cyclone(
                         winds = sub.iloc[valid_idx]["wind_ms"].fillna(0.0).to_numpy()
                         best_i = int(valid_idx[int(np.argmax(winds))])
                     row = sub.iloc[best_i]
-                    track = build_ibtracs_storm_track(tracks, sid=str(row["sid"]), ref_time=row["iso_time"])
+                    ref_ts = row["iso_time"]
+                    if loss_date_iso and len(loss_date_iso.strip()) >= 13:
+                        import pandas as pd
+                        try:
+                            ref_ts = pd.Timestamp(loss_date_iso.strip())
+                        except Exception:
+                            ref_ts = row["iso_time"]
+                    track = build_ibtracs_storm_track(tracks, sid=str(row["sid"]), ref_time=ref_ts)
                     storm_obj: Union[TropicalCyclone, StormTrack] = track if track is not None else ibtracs_row_to_cyclone(row)
-                    return storm_obj, f"noaa_ibtracs_track:{row['name']}_{str(row['iso_time'])[:13]}"
+                    return storm_obj, f"noaa_ibtracs_track:{row['name']}_{str(ref_ts)[:13]}"
 
     if fallback_storm is not None:
         return fallback_storm, f"archival_reconstructed:{fallback_storm.storm_name}"
@@ -275,10 +308,12 @@ class KDEClosureResult:
     grid_lats: Optional[np.ndarray] = None
     grid_lons: Optional[np.ndarray] = None
     joint_density: Optional[np.ndarray] = None
-    # True non-rectangular HPD contour polygons (each polygon is a closed ring of [lon, lat] pairs)
-    contour_50_polygons: List[List[List[float]]] = field(default_factory=list)
-    contour_80_polygons: List[List[List[float]]] = field(default_factory=list)
-    contour_95_polygons: List[List[List[float]]] = field(default_factory=list)
+    # True non-rectangular HPD contour polygons (each polygon is [exterior_ring, hole_ring, ...])
+    contour_50_polygons: List[Any] = field(default_factory=list)
+    contour_80_polygons: List[Any] = field(default_factory=list)
+    contour_95_polygons: List[Any] = field(default_factory=list)
+    bwd_seafloor_lats: List[float] = field(default_factory=list)
+    bwd_seafloor_lons: List[float] = field(default_factory=list)
     inverse_check_applied: bool = False
 
 
@@ -408,8 +443,8 @@ def extract_hpd_contour_polygons(
     grid_lats: np.ndarray,
     prob_grid: np.ndarray,
     threshold: float,
-) -> List[List[List[float]]]:
-    """Extract true closed GeoJSON exterior polygon rings [lon, lat] for an HPD density threshold."""
+) -> List[List[List[List[float]]]]:
+    """Extract RFC 7946 GeoJSON polygon ring lists ``[exterior_ring, hole1, ...]`` for an HPD density threshold."""
     if threshold <= 0.0 or prob_grid.size == 0:
         return []
     norm = prob_grid / max(1e-30, float(prob_grid.sum()))
@@ -420,21 +455,30 @@ def extract_hpd_contour_polygons(
     pad_lats = np.concatenate([[grid_lats[0] - dlat], grid_lats, [grid_lats[-1] + dlat]])
     pad_z = np.pad(norm, pad_width=1, mode="constant", constant_values=0.0)
 
-    cg = contourpy.contour_generator(x=pad_lons, y=pad_lats, z=pad_z)
+    cg = contourpy.contour_generator(
+        x=pad_lons,
+        y=pad_lats,
+        z=pad_z,
+        fill_type=contourpy.FillType.OuterOffset,
+    )
     filled = cg.filled(threshold, float(norm.max()) + 1.0)
-    rings: List[List[List[float]]] = []
-    if filled and len(filled) >= 1:
-        for poly_arr in filled[0]:
-            if len(poly_arr) < 4:
-                continue
-            # Thin vertices lightly if very dense to keep GeoJSON compact while staying smooth
-            stride = max(1, len(poly_arr) // 90)
-            pts = [[round(float(x), 6), round(float(y), 6)] for x, y in poly_arr[::stride]]
-            if pts[0] != pts[-1]:
-                pts.append(pts[0])
-            if len(pts) >= 4:
-                rings.append(pts)
-    return rings
+    polygons: List[List[List[List[float]]]] = []
+    if filled and len(filled) >= 2 and filled[0]:
+        for poly_arr, offsets in zip(filled[0], filled[1], strict=True):
+            poly_rings: List[List[List[float]]] = []
+            for r_idx in range(len(offsets) - 1):
+                ring_arr = poly_arr[int(offsets[r_idx]) : int(offsets[r_idx + 1])]
+                if len(ring_arr) < 4:
+                    continue
+                stride = max(1, len(ring_arr) // 90)
+                pts = [[round(float(x), 6), round(float(y), 6)] for x, y in ring_arr[::stride]]
+                if pts[0] != pts[-1]:
+                    pts.append(pts[0])
+                if len(pts) >= 4:
+                    poly_rings.append(pts)
+            if poly_rings:
+                polygons.append(poly_rings)
+    return polygons
 
 
 def compute_kde_joint_closure(
@@ -465,8 +509,8 @@ def compute_kde_joint_closure(
         all_lat = f_lat
         all_lon = f_lon
 
-    pad_lat = max(0.08, 0.20 * float(all_lat.max() - all_lat.min()))
-    pad_lon = max(0.08, 0.20 * float(all_lon.max() - all_lon.min()))
+    pad_lat = max(0.15, 0.22 * float(all_lat.max() - all_lat.min()))
+    pad_lon = max(0.15, 0.22 * float(all_lon.max() - all_lon.min()))
 
     lat_grid = np.linspace(float(all_lat.min()) - pad_lat, float(all_lat.max()) + pad_lat, grid_size)
     lon_grid = np.linspace(float(all_lon.min()) - pad_lon, float(all_lon.max()) + pad_lon, grid_size)
@@ -586,6 +630,8 @@ def compute_kde_joint_closure(
         contour_50_polygons=polys_50,
         contour_80_polygons=polys_80,
         contour_95_polygons=polys_95,
+        bwd_seafloor_lats=[float(v) for v in b_lat] if has_bwd else [],
+        bwd_seafloor_lons=[float(v) for v in b_lon] if has_bwd else [],
         inverse_check_applied=inv_applied,
     )
 
@@ -618,24 +664,67 @@ def run_pinn_ode_reverse_check(
     x0 = torch.tensor([[0.0, 0.0]], dtype=torch.float32)
     mid_lat = 0.5 * (start_lat + end_lat)
     mid_lon = 0.5 * (start_lon + end_lon)
+    t_mid_h = 0.5 * duration_hours
+
+    if env.active_cyclone is not None:
+        u_cyc, v_cyc, _ = env.sample_cyclone_wind(mid_lat, mid_lon, elapsed_hours=t_mid_h)
+        cyc_spd = math.hypot(u_cyc, v_cyc)
+        eye_mid = cyclone_eye_distance_and_rmw_km(
+            env.active_cyclone, mid_lat, mid_lon, elapsed_hours=t_mid_h
+        )
+        if eye_mid is not None:
+            u_wind_mid, v_wind_mid = blend_cyclone_and_ambient_wind(
+                env.u10_wind_m_s, env.v10_wind_m_s, u_cyc, v_cyc, eye_mid[0], eye_mid[1]
+            )
+        else:
+            u_wind_mid, v_wind_mid = env.u10_wind_m_s, env.v10_wind_m_s
+    else:
+        u_wind_mid, v_wind_mid = env.u10_wind_m_s, env.v10_wind_m_s
+        cyc_spd = 0.0
+
+    wspd_mid = math.hypot(u_wind_mid, v_wind_mid)
+    hs_mid = env.wave_height_hs_m
+    tp_mid = env.wave_period_tp_s
+    if env.active_cyclone is not None and wspd_mid > 15.0:
+        hs_mid = max(hs_mid, min(14.5, 0.22 * wspd_mid))
+        tp_mid = max(tp_mid, min(15.0, 4.4 * (hs_mid**0.42)))
+
     u_curr_mid, v_curr_mid = env.sample_ocean_current(mid_lat, mid_lon)
-    u_res_mid, v_res_mid = env.sample_residual_velocity(mid_lat, mid_lon, u_curr_mid, v_curr_mid)
-    # Compute actual Stokes drift components [u_stokes, v_stokes] matching ReverseDriftVectorField slots 4:6
-    if env.wave_direction_deg is not None:
+    u_res_mid, v_res_mid = env.sample_residual_velocity(
+        mid_lat,
+        mid_lon,
+        u_curr_mid,
+        v_curr_mid,
+        is_surface_exposed=1,
+        active_cyclone_wind_ms=cyc_spd,
+    )
+    _, u_tide_mid, v_tide_mid = env.sample_tides(mid_lat, mid_lon, elapsed_hours=t_mid_h)
+    u_surf_curr, v_surf_curr = compute_total_surface_drift_current(
+        u_ocean_geostrophic=u_curr_mid + u_res_mid + u_tide_mid,
+        v_ocean_geostrophic=v_curr_mid + v_res_mid + v_tide_mid,
+        u10_wind=u_wind_mid,
+        v10_wind=v_wind_mid,
+        latitude_deg=mid_lat,
+        include_ekman=True,
+        current_includes_clim_ekman=env.current_includes_clim_ekman,
+    )
+
+    if env.active_cyclone is None and env.wave_direction_deg is not None:
         wdir_pinn = env.wave_direction_deg
     else:
-        _, wdir_pinn = wind_speed_and_direction(env.u10_wind_m_s, env.v10_wind_m_s)
-    u_stk_mid, v_stk_mid = compute_stokes_drift_vector(
-        wave_height_m=env.wave_height_hs_m,
-        peak_period_s=env.wave_period_tp_s,
+        _, wdir_pinn = wind_speed_and_direction(u_wind_mid, v_wind_mid)
+    u_stk_mid, v_stk_mid = compute_depth_averaged_stokes_drift(
+        wave_height_m=hs_mid,
+        peak_period_s=tp_mid,
+        draft_m=profile.draft_meters,
         wave_direction_deg=wdir_pinn,
     )
     u_env = torch.tensor(
         [[
-            env.u10_wind_m_s,
-            env.v10_wind_m_s,
-            u_curr_mid + u_res_mid,
-            v_curr_mid + v_res_mid,
+            u_wind_mid,
+            v_wind_mid,
+            u_surf_curr,
+            v_surf_curr,
             u_stk_mid,
             v_stk_mid,
         ]],
@@ -774,7 +863,14 @@ class BiDirectionalSearchEngine:
         bathy_src, bathy_label = self._resolve_bathymetry(bathymetry_source, water_depth_m)
         curr_src, curr_label = self._resolve_currents(current_source, resolved_month)
         surv_model = get_cached_survival_model(self.survival_model_path) if self.use_survival_model else None
-        surv_label = "cox_ph_survival" if surv_model is not None else "structural_fatigue"
+        if surv_model is not None:
+            surv_label = (
+                "empirical_logistic_survival"
+                if getattr(surv_model, "model_mode", "") == "empirical_outcomes"
+                else "cox_ph_survival"
+            )
+        else:
+            surv_label = "structural_fatigue"
         resid_model = get_cached_drift_residual_model(self.drift_residual_path) if self.use_drift_residual else None
         resid_label = f"gdp_{resid_model.backend}" if resid_model is not None else "none"
         inv_model = get_cached_inverse_backtracker(self.inverse_model_path) if self.use_inverse_check else None
@@ -792,6 +888,9 @@ class BiDirectionalSearchEngine:
             storm = historical_storm
             storm_source = f"archival:{historical_storm.storm_name}" if historical_storm else "none"
 
+        coast_mask = get_cached_coastline_mask() if self.use_real_etopo else None
+        hycom_3d = get_cached_hycom_3d_grid() if self.use_real_currents else None
+
         env = EnvironmentalConditions(
             u10_wind_m_s=u10_wind_m_s,
             v10_wind_m_s=v10_wind_m_s,
@@ -801,8 +900,11 @@ class BiDirectionalSearchEngine:
             wave_period_tp_s=wave_period_tp_s,
             water_depth_m=water_depth_m,
             enable_tides=self.enable_tides,
+            tidal_epoch_offset_hours=compute_tidal_epoch_hours(loss_date_iso),
             bathymetry_source=bathy_src,
+            coastline_mask=coast_mask,
             current_source=curr_src,
+            current_3d_grid=hycom_3d,
             month=resolved_month,
             drift_residual_corrector=resid_model,
             active_cyclone=storm,
@@ -889,33 +991,35 @@ class BiDirectionalSearchEngine:
 
         if downstream_evidence is not None:
             bwd_profile = downstream_evidence.evidence_profile or profile
-            # Surface floating debris/survivor sighting backtracks along the surface (depth ~ 1.0 m)
+            # Surface floating debris/survivor sighting backtracks along the surface (depth ~ 1.0 m).
+            # C7.3: Integrate out to 1.30 * hours_after_sink so uniform sampling over [0.70, 1.30] * T
+            # is centered unbiasedly at 1.00 * hours_after_sink (+/- 30% sighting time uncertainty).
+            bwd_horizon_h = max(0.5, 1.30 * downstream_evidence.hours_after_sink)
             bwd_engine = ReverseLagrangianBacktracker(
                 profile=bwd_profile,
                 num_particles=self.num_particles,
                 dt_seconds=self.dt_seconds,
-                max_velocity_knots=max(6.0, 12.0 if bwd_profile.is_modern else 7.0),
+                max_velocity_knots=max(8.0, 14.0 if bwd_profile.is_modern else 9.0),
                 rng_seed=rng_seed + 101,
             )
             bwd_res = bwd_engine.run(
                 seafloor_lat=downstream_evidence.lat,
                 seafloor_lon=downstream_evidence.lon,
                 seafloor_depth_m=1.0,  # Surface sighting -> negligible vertical ascent
-                total_hours=max(0.5, downstream_evidence.hours_after_sink),
+                total_hours=bwd_horizon_h,
                 env=env,
                 seafloor_uncertainty_m=downstream_evidence.uncertainty_m,
                 start_elapsed_hours=drift_duration_hours + downstream_evidence.hours_after_sink,
             )
 
-            # Sample temporal uncertainty across the backward trajectory (hours_after_sink +/- 30%)
-            # so historical sighting chronology uncertainty is reflected honestly in the backward SPS cloud
             bwd_sps_lats: List[float] = []
             bwd_sps_lons: List[float] = []
             t_rng = np.random.default_rng(rng_seed + 151)
             for p in bwd_res.valid_particles:
                 if len(p.trajectory) >= 3:
-                    lo_i = max(1, int(0.65 * (len(p.trajectory) - 1)))
-                    hi_i = len(p.trajectory) - 1
+                    last_i = len(p.trajectory) - 1
+                    lo_i = max(1, int(round((0.70 / 1.30) * last_i)))
+                    hi_i = last_i
                     pick_i = int(t_rng.integers(lo_i, hi_i + 1))
                     bwd_sps_lats.append(p.trajectory[pick_i][1])
                     bwd_sps_lons.append(p.trajectory[pick_i][2])
@@ -923,7 +1027,7 @@ class BiDirectionalSearchEngine:
                     bwd_sps_lats.append(p.current_lat)
                     bwd_sps_lons.append(p.current_lon)
 
-            # Project backward surface sink candidates down to seafloor via 3D descent when deep (> 30m)
+            # H4.3: Project backward surface sink candidates down to seafloor via 3D multi-depth currents
             bwd_seafloor_lats: List[float] = []
             bwd_seafloor_lons: List[float] = []
             for la, lo in zip(bwd_sps_lats, bwd_sps_lons, strict=True):
@@ -933,12 +1037,30 @@ class BiDirectionalSearchEngine:
                     else (max(0.0, float(bathy_src(la, lo))) if callable(bathy_src) else water_depth_m)
                 )
                 if local_d > 30.0:
+                    us_b, vs_b = env.sample_ocean_current(la, lo)
+
+                    def _bwd_desc_curr(
+                        xm: float,
+                        ym: float,
+                        z: float,
+                        la0: float = la,
+                        lo0: float = lo,
+                        us0: float = us_b,
+                        vs0: float = vs_b,
+                    ) -> Tuple[float, float]:
+                        dla_c, dlo_c = meters_to_lat_lon_offsets(xm, ym, la0)
+                        if env.current_3d_grid is not None or env.current_source is not None:
+                            return env.sample_deep_current_at_depth(
+                                la0 + dla_c, lo0 + dlo_c, z, u_surface_override=us0, v_surface_override=vs0
+                            )
+                        return env.deep_current_u_m_s, env.deep_current_v_m_s
+
                     dx_d, dy_d, _, _ = simulate_3d_descent(
                         sps_x_m=0.0,
                         sps_y_m=0.0,
                         seafloor_depth_m=local_d,
                         profile=profile,
-                        current_field_fn=lambda _x, _y, _z: (env.deep_current_u_m_s, env.deep_current_v_m_s),
+                        current_field_fn=_bwd_desc_curr,
                     )
                     dla, dlo = meters_to_lat_lon_offsets(dx_d, dy_d, la)
                     bwd_seafloor_lats.append(la + dla)
@@ -947,8 +1069,8 @@ class BiDirectionalSearchEngine:
                     bwd_seafloor_lats.append(la)
                     bwd_seafloor_lons.append(lo)
 
-            # Bounding-box intersection diagnostic from ReverseLagrangianBacktracker
-            box_inter = bwd_res.compute_intersection(fwd_res, target_stage="auto")
+            # C7.4: Intersect forward terminal wreck sites against backtracked clue origin (never pickup site)
+            box_inter = bwd_res.compute_intersection(fwd_res, target_stage="downstream_to_wreck")
 
         # 3b. Unified 2D Gaussian KDE Closure: Forward x Closed-Loop Inverse Check x Downstream Clue Backtracking
         prior_std_m = (prior.spatial_prior_std_nmi * 1852.0) if prior is not None else 5556.0

@@ -1,0 +1,57 @@
+case_id: el_cazador_1784
+vessel_name: El Cazador
+year: 1784
+loss_date_iso: '1784-01-11'
+is_missing_target: false
+description: >-
+  Spanish brigantine carrying 450,000 silver pesos from Veracruz to New
+  Orleans; lost in winter Gulf storm.
+sources:
+  - Archivo General de Indias Veracruz dispatch logs (1784)
+  - Northern Gulf of Mexico recovery survey (1993, 91 m depth)
+vessel:
+  preset_name: archetype_2_mast_square
+  length_m: 30.0
+  beam_m: 8.2
+  draft_m: 3.6
+  freeboard_m: 2.3
+  displacement_tonnes: 220.0
+  superstructure_or_rig_height_m: 21.0
+  rig_solidity: 0.16
+  hull_material: wood
+  is_modern: false
+  mast_count: 2
+  rig_type: square
+lkp:
+  lat: 28.5600
+  lon: -89.6200
+  location_description: Northern Gulf continental shelf approach to Mississippi Delta
+  anchor_type: lkp
+  credibility_tier: 3
+  provenance_type: colonial_veracruz_dispatch
+  spatial_std_nmi: 4.5
+  temporal_std_hours: 6.0
+  naive_radius_nmi: 30.0
+  drift_duration_hours: 6.5
+  initial_damage_fraction: 0.35
+environment:
+  u10_wind_m_s: -6.0
+  v10_wind_m_s: 5.0
+  u_ocean_current_m_s: -0.15
+  v_ocean_current_m_s: 0.10
+  wave_height_hs_m: 6.5
+  wave_period_tp_s: 9.0
+  water_depth_m: 91.0
+  deep_current_u_m_s: 0.08
+  deep_current_v_m_s: -0.04
+  archival_storm:
+    storm_name: January_1784_Gulf_Storm
+    year: 1784
+    eye_lat: 28.30
+    eye_lon: -89.95
+    v_max_m_s: 28.0
+    p_central_hpa: 982.0
+    r_max_km: 55.0
+ground_truth:
+  lat: 28.7200
+  lon: -89.8000

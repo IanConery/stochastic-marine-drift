@@ -58,26 +58,12 @@ def simulate_3d_descent(
     current_field_fn: Optional[Callable[[float, float, float], Tuple[float, float]]] = None,
     glide_heading_deg: Optional[float] = None,
     num_depth_steps: int = 50,
+    seafloor_depth_fn: Optional[Callable[[float, float], float]] = None,
 ) -> Tuple[float, float, float, List[Tuple[float, float, float]]]:
     """Simulate 3D underwater descent from Surface Point of Sink (SPS) to seafloor.
 
-    Integrates multi-depth horizontal current deflection and horizontal hydrodynamic glide.
-
-    Args:
-        sps_x_m: Eastward surface coordinate in meters.
-        sps_y_m: Northward surface coordinate in meters.
-        seafloor_depth_m: Total water column depth in meters (positive value, e.g. 800.0).
-        profile: VesselProfile providing terminal descent velocity and glide ratio.
-        current_field_fn: Optional function (x_m, y_m, depth_m) -> (u_current_m_s, v_current_m_s).
-        glide_heading_deg: Heading angle (degrees clockwise from North) of hydrodynamic glide.
-        num_depth_steps: Number of vertical integration layers.
-
-    Returns:
-        Tuple of:
-            - seafloor_x_m: Final Eastward resting coordinate on bottom.
-            - seafloor_y_m: Final Northward resting coordinate on bottom.
-            - total_descent_time_s: Duration of descent in seconds.
-            - trajectory_waypoints: List of (x_m, y_m, z_depth_m) points during descent.
+    Integrates multi-depth horizontal current deflection and horizontal hydrodynamic glide,
+    halting early if the descending hull intersects upslope bathymetry via ``seafloor_depth_fn``.
     """
     if seafloor_depth_m <= 0:
         raise ValueError(f"seafloor_depth_m must be strictly positive, got {seafloor_depth_m}")
@@ -113,10 +99,23 @@ def simulate_3d_descent(
             u_curr, v_curr = 0.0, 0.0
 
         # 2. Advance horizontal coordinates
-        cur_x += (u_curr + glide_vx) * dt
-        cur_y += (v_curr + glide_vy) * dt
-        cur_z += dz
+        next_x = cur_x + (u_curr + glide_vx) * dt
+        next_y = cur_y + (v_curr + glide_vy) * dt
+        next_z = cur_z + dz
 
+        # 3. Check upslope bathymetric impact along horizontal glide path
+        if seafloor_depth_fn is not None:
+            local_bathy = max(2.0, float(seafloor_depth_fn(next_x, next_y)))
+            if next_z >= local_bathy:
+                frac = max(0.0, min(1.0, (local_bathy - cur_z) / max(1e-6, dz)))
+                cur_x += frac * (next_x - cur_x)
+                cur_y += frac * (next_y - cur_y)
+                cur_z = local_bathy
+                waypoints.append((cur_x, cur_y, cur_z))
+                total_descent_time_s = cur_z / w_term
+                break
+
+        cur_x, cur_y, cur_z = next_x, next_y, next_z
         waypoints.append((cur_x, cur_y, cur_z))
 
     return cur_x, cur_y, total_descent_time_s, waypoints

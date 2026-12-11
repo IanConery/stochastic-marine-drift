@@ -1,0 +1,54 @@
+case_id: rms_rhone_1867
+vessel_name: RMS Rhone
+year: 1867
+loss_date_iso: '1867-10-29 18:00'
+is_missing_target: false
+description: >-
+  Royal Mail iron steamer driven onto Black Rock Point, Salt Island (BVI) by
+  Cat-3 San Narciso Hurricane.
+sources:
+  - Royal Mail Steam Packet Company Board of Trade Inquiry (1867)
+  - BVI National Parks Trust RMS Rhone Marine Park survey
+vessel:
+  preset_name: iron_mail_steamer_1867
+lkp:
+  lat: 18.3150
+  lon: -64.5950
+  location_description: Great Harbour anchorage off Peter Island, British Virgin Islands
+  anchor_type: lkp
+  credibility_tier: 1
+  provenance_type: peter_island_anchorage_log
+  spatial_std_nmi: 2.0
+  temporal_std_hours: 1.5
+  naive_radius_nmi: 15.0
+  drift_duration_hours: 4.0
+  initial_damage_fraction: 0.0
+environment:
+  u10_wind_m_s: 6.0
+  v10_wind_m_s: 6.0
+  u_ocean_current_m_s: 0.15
+  v_ocean_current_m_s: 0.15
+  wave_height_hs_m: 7.5
+  wave_period_tp_s: 10.0
+  water_depth_m: 15.0
+  deep_current_u_m_s: 0.08
+  deep_current_v_m_s: -0.04
+  archival_storm:
+    storm_name: San_Narciso_Hurricane_1867
+    year: 1867
+    eye_lat: 18.40
+    eye_lon: -64.80
+    v_max_m_s: 51.4
+    p_central_hpa: 952.0
+    r_max_km: 32.0
+downstream_evidence:
+  description: >-
+    23 survivors washed ashore on Salt Island rocks immediately adjacent to
+    Black Rock Point
+  lat: 18.375
+  lon: -64.528
+  hours_after_sink: 1.0
+  uncertainty_m: 2200.0
+ground_truth:
+  lat: 18.3687
+  lon: -64.5356

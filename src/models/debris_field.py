@@ -55,16 +55,12 @@ def generate_confidence_ellipse_points(
 
     points: List[Tuple[float, float]] = []
     for i in range(num_points):
-        phi = 2.0 * math.pi * float(i) / float(num_points)
-        # Unrotated ellipse coordinates (x' along major axis, y' along minor axis)
+        # Step phi negatively so the rotated (East, North) -> [lon, lat] exterior ring winds
+        # counter-clockwise in compliance with the RFC 7946 GeoJSON right-hand rule.
+        phi = -2.0 * math.pi * float(i) / float(num_points)
         x_prime = a * math.cos(phi)
         y_prime = b * math.sin(phi)
 
-        # Rotate clockwise by heading_rad relative to North:
-        # x = center_x + x' * cos(heading) + y' * sin(heading)
-        # y = center_y + x' * -sin(heading) + y' * cos(heading) ... using 2D rotation:
-        # Major axis aligns with heading: (sin(heading), cos(heading))
-        # Minor axis aligns perpendicular: (cos(heading), -sin(heading))
         x = center_x_m + (x_prime * math.sin(heading_rad) + y_prime * math.cos(heading_rad))
         y = center_y_m + (x_prime * math.cos(heading_rad) - y_prime * math.sin(heading_rad))
         points.append((x, y))
@@ -234,14 +230,9 @@ def estimate_debris_field(
     Returns:
         DebrisField instance.
     """
-    # 1. Primary Ballast Mound dimensions (dense artifacts drop compactly)
-    # Historical galleons (~40m length, 10m beam); modern bulkers (~200m length, 30m beam)
-    if profile.is_modern:
-        ballast_major_1sigma = 90.0
-        ballast_minor_1sigma = 25.0
-    else:
-        ballast_major_1sigma = 25.0
-        ballast_minor_1sigma = 12.0
+    # 1. Primary Ballast Mound dimensions scaled continuously from vessel length & beam
+    ballast_major_1sigma = round(max(12.0, 0.55 * profile.length_m), 1)
+    ballast_minor_1sigma = round(max(6.0, 0.85 * profile.beam_m), 1)
 
     # 2. Downstream Debris Scatter Trail
     # Lighter cargo, broken masts, rigging drift down-current during descent and early post-depositional scour
@@ -252,10 +243,11 @@ def estimate_debris_field(
     else:
         curr_heading_deg = keel_impact_heading_deg
 
-    # Downstream drift displacement for buoyant/shattered debris during descent
-    # Lighter debris has lower settling velocity (e.g. 50% of hull descent speed),
-    # meaning it stays in current twice as long
-    drift_duration = descent_duration_s * 1.5
+    # Differential downstream drift from hull touchdown:
+    # Touchdown already incorporates 1.0 * descent_duration_s of water-column drift; lighter debris
+    # settling at ~50% of hull speed remains suspended for 2.0 * descent_duration_s total, yielding
+    # a 1.0 * descent_duration_s differential offset relative to touchdown.
+    drift_duration = descent_duration_s * 1.0
     drift_dist_m = curr_speed * drift_duration
 
     dx_drift = drift_dist_m * math.sin(math.radians(curr_heading_deg))

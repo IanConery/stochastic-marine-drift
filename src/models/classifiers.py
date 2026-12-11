@@ -304,7 +304,17 @@ def run_historical_fate_classification(
     wiki_df: pd.DataFrame,
     random_state: int = 42,
 ) -> Dict[str, Any]:
-    """Compare classifiers predicting historical shipwreck casualty fate (4-class and binary reef grounding)."""
+    """Compare classifiers predicting shipwreck casualty fate under two explicit feature regimes:
+
+    1. Site-Context Casualty Regime (`multiclass_metrics_df`, `binary_reef_metrics_df`):
+       Includes vessel architecture, voyage era/sub-basin, and site/corridor bathymetry
+       (`etopo_depth_m`, `seafloor_slope_deg`, `dist_to_coast_km`, `ibtracs_site_max_wind_ms`)
+       for interpreting charted or corridor-localized wreck records.
+    2. Strictly Pre-Loss Vessel & Basin Regime (`pre_loss_multiclass_metrics_df`,
+       `pre_loss_binary_reef_metrics_df`):
+       Excludes all resting-site bathymetric and point-location predictors so missing-wreck
+       prior fate probabilities depend solely on pre-loss vessel architecture, era, and basin.
+    """
     df = wiki_df.copy()
 
     # Collapse sparse tail fates into 4 well-populated physical classes
@@ -320,8 +330,12 @@ def run_historical_fate_classification(
     df["fate_4class"] = df["casualty_fate"].map(fate_map).fillna("fire_beached_survived")
     df["is_reef_grounding"] = (df["casualty_fate"] == "grounded_reef").astype(int)
 
-    # Vessel architecture, historical era & regional/wreck-site geophysical predictors
-    # (explicitly excluding `cause_of_loss`; note site bathymetry reflects loss-area environment).
+    site_only_cols = {
+        "etopo_depth_m",
+        "seafloor_slope_deg",
+        "dist_to_coast_km",
+        "ibtracs_site_max_wind_ms",
+    }
     num_cols = [
         "loss_year",
         "tonnage",
@@ -336,18 +350,19 @@ def run_historical_fate_classification(
     cat_cols = [
         "macro_archetype",
         "rig_type",
+        "hull_material",
+        "propulsion_type",
         "era",
         "nationality_group",
         "region_subbasin",
     ]
     num_cols = [c for c in num_cols if c in df.columns]
     cat_cols = [c for c in cat_cols if c in df.columns]
+    pre_loss_num_cols = [c for c in num_cols if c not in site_only_cols]
 
     train_df = df[df["partition"] == "train"].reset_index(drop=True)
     test_df = df[df["partition"] == "test"].reset_index(drop=True)
 
-    X_tr = train_df[num_cols + cat_cols]
-    X_te = test_df[num_cols + cat_cols]
     y_tr_4 = train_df["fate_4class"].to_numpy()
     y_te_4 = test_df["fate_4class"].to_numpy()
     y_tr_bin = train_df["is_reef_grounding"].to_numpy()
@@ -362,53 +377,73 @@ def run_historical_fate_classification(
     ]
 
     classes_order = sorted(np.unique(y_tr_4).tolist())
-    multi_rows: List[Dict[str, Any]] = []
-    bin_rows: List[Dict[str, Any]] = []
-    best_cm = None
-    best_f1 = -1.0
-    best_model_name = ""
-    best_bin_probs = None
-    best_bin_auc = -1.0
 
-    for name, clf in models:
-        # 4-Class Casualty Fate
-        pipe4 = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clone(clf))])
-        pipe4.fit(X_tr, y_tr_4)
-        p4 = pipe4.predict(X_te)
-        prob4 = pipe4.predict_proba(X_te)
-        f1_m = float(f1_score(y_te_4, p4, average="macro", zero_division=0))
-        try:
-            auc_ovr = float(roc_auc_score(y_te_4, prob4, multi_class="ovr", average="macro", labels=pipe4.named_steps["clf"].classes_))
-        except ValueError:
-            auc_ovr = float("nan")
+    def _evaluate_regime(active_num_cols: List[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str, Any, Any]:
+        X_tr_sub = train_df[active_num_cols + cat_cols]
+        X_te_sub = test_df[active_num_cols + cat_cols]
+        m_rows: List[Dict[str, Any]] = []
+        b_rows: List[Dict[str, Any]] = []
+        b_cm = None
+        b_f1 = -1.0
+        b_name = ""
+        b_probs = None
+        b_auc = -1.0
 
-        multi_rows.append({
-            "classifier": name,
-            "accuracy": round(float(accuracy_score(y_te_4, p4)), 4),
-            "balanced_acc": round(float(balanced_accuracy_score(y_te_4, p4)), 4),
-            "macro_f1": round(f1_m, 4),
-            "roc_auc_ovr": round(auc_ovr, 4) if not math.isnan(auc_ovr) else None,
-        })
-        if f1_m > best_f1:
-            best_f1 = f1_m
-            best_model_name = name
-            best_cm = confusion_matrix(y_te_4, p4, labels=classes_order)
+        for name, clf in models:
+            pipe4 = Pipeline([("prep", _make_preprocessor(active_num_cols, cat_cols)), ("clf", clone(clf))])
+            pipe4.fit(X_tr_sub, y_tr_4)
+            p4 = pipe4.predict(X_te_sub)
+            prob4 = pipe4.predict_proba(X_te_sub)
+            f1_m = float(f1_score(y_te_4, p4, average="macro", zero_division=0))
+            try:
+                auc_ovr = float(
+                    roc_auc_score(
+                        y_te_4,
+                        prob4,
+                        multi_class="ovr",
+                        average="macro",
+                        labels=pipe4.named_steps["clf"].classes_,
+                    )
+                )
+            except ValueError:
+                auc_ovr = float("nan")
 
-        # Binary Reef Grounding Detector
-        pipe_b = Pipeline([("prep", _make_preprocessor(num_cols, cat_cols)), ("clf", clone(clf))])
-        pipe_b.fit(X_tr, y_tr_bin)
-        pb = pipe_b.predict(X_te)
-        prob_b = pipe_b.predict_proba(X_te)[:, 1]
-        auc_b = float(roc_auc_score(y_te_bin, prob_b))
-        bin_rows.append({
-            "classifier": name,
-            "accuracy": round(float(accuracy_score(y_te_bin, pb)), 4),
-            "f1_reef": round(float(f1_score(y_te_bin, pb, zero_division=0)), 4),
-            "roc_auc": round(auc_b, 4),
-        })
-        if auc_b > best_bin_auc:
-            best_bin_auc = auc_b
-            best_bin_probs = prob_b
+            m_rows.append({
+                "classifier": name,
+                "accuracy": round(float(accuracy_score(y_te_4, p4)), 4),
+                "balanced_acc": round(float(balanced_accuracy_score(y_te_4, p4)), 4),
+                "macro_f1": round(f1_m, 4),
+                "roc_auc_ovr": round(auc_ovr, 4) if not math.isnan(auc_ovr) else None,
+            })
+            if f1_m > b_f1:
+                b_f1 = f1_m
+                b_name = name
+                b_cm = confusion_matrix(y_te_4, p4, labels=classes_order)
+
+            pipe_b = Pipeline([("prep", _make_preprocessor(active_num_cols, cat_cols)), ("clf", clone(clf))])
+            pipe_b.fit(X_tr_sub, y_tr_bin)
+            pb = pipe_b.predict(X_te_sub)
+            prob_b = pipe_b.predict_proba(X_te_sub)[:, 1]
+            try:
+                auc_b = float(roc_auc_score(y_te_bin, prob_b))
+            except ValueError:
+                auc_b = 0.5
+            b_rows.append({
+                "classifier": name,
+                "accuracy": round(float(accuracy_score(y_te_bin, pb)), 4),
+                "f1_reef": round(float(f1_score(y_te_bin, pb, zero_division=0)), 4),
+                "roc_auc": round(auc_b, 4),
+            })
+            if auc_b > b_auc:
+                b_auc = auc_b
+                b_probs = prob_b
+
+        return m_rows, b_rows, b_name, b_cm, b_probs
+
+    multi_rows, bin_rows, best_model_name, best_cm, best_bin_probs = _evaluate_regime(num_cols)
+    pre_multi_rows, pre_bin_rows, best_pre_model_name, best_pre_cm, best_pre_bin_probs = _evaluate_regime(
+        pre_loss_num_cols
+    )
 
     return {
         "train_rows": len(train_df),
@@ -420,6 +455,13 @@ def run_historical_fate_classification(
         "best_confusion_matrix": best_cm,
         "y_test_bin": y_te_bin,
         "best_bin_probs": best_bin_probs,
+        "pre_loss_multiclass_metrics_df": pd.DataFrame(pre_multi_rows),
+        "pre_loss_binary_reef_metrics_df": pd.DataFrame(pre_bin_rows),
+        "best_pre_loss_multiclass_model": best_pre_model_name,
+        "best_pre_loss_confusion_matrix": best_pre_cm,
+        "best_pre_loss_bin_probs": best_pre_bin_probs,
+        "site_context_features": num_cols + cat_cols,
+        "pre_loss_features": pre_loss_num_cols + cat_cols,
     }
 
 

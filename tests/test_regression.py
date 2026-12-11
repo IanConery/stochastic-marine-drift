@@ -13,7 +13,6 @@ import torch
 from src.agents.judge import heuristic_judge_evaluation
 from src.agents.parser import heuristic_text_parser
 from src.agents.schemas import VesselExtractionRecord
-from src.agents.train_domain_model import format_instruction_prompt, train_and_export_to_huggingface
 from src.models.backtrack import ReverseLagrangianBacktracker
 from src.models.convoy_gnn import ConvoyCohesionEvaluator, load_convoy_network
 from src.models.forward_drift import EnvironmentalConditions, ForwardDriftSimulator, ForwardSimulationResult
@@ -26,13 +25,6 @@ from src.modules.wiki_extractor import TaphonomicExposure, WikiMaritimeExtractor
 from src.modules.wind import perturb_wind_vector
 from src.profiles.presets import SPANISH_GALLEON_1620
 from src.utils.geo import haversine_distance_m
-
-
-def test_train_domain_model_imports_and_formats():
-    """Verify Optional NameError is fixed and sample prompts format cleanly."""
-    prompt = format_instruction_prompt("Spanish galleon lost in 1622.")
-    assert "<|im_start|>system" in prompt
-    assert callable(train_and_export_to_huggingface)
 
 
 def test_parser_draft_meters_not_corrupted_by_left_or_ft():

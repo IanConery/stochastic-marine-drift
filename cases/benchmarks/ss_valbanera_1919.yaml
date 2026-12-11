@@ -1,0 +1,54 @@
+case_id: ss_valbanera_1919
+vessel_name: SS Valbanera
+year: 1919
+loss_date_iso: '1919-09-10 06:00'
+is_missing_target: false
+description: >-
+  5,099-ton Spanish liner lost with 488 aboard in the Cat-4 1919 Florida Keys
+  Hurricane on Half Moon Shoal.
+sources:
+  - Havana Port Captain wireless log & USN Seventh Naval District search report (Sept 1919)
+  - Half Moon Shoal hydrographic wreck survey (24.5737N, 82.4939W)
+vessel:
+  preset_name: passenger_steamer_1919
+lkp:
+  lat: 24.4200
+  lon: -82.5200
+  location_description: Southern Florida Straits approach west of Marquesas Keys
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: havana_wireless_dispatch
+  spatial_std_nmi: 3.0
+  temporal_std_hours: 2.5
+  naive_radius_nmi: 22.0
+  drift_duration_hours: 4.5
+  initial_damage_fraction: 0.35
+environment:
+  u10_wind_m_s: 2.0
+  v10_wind_m_s: 6.0
+  u_ocean_current_m_s: 0.10
+  v_ocean_current_m_s: 0.15
+  wave_height_hs_m: 9.5
+  wave_period_tp_s: 11.0
+  water_depth_m: 12.0
+  deep_current_u_m_s: 0.08
+  deep_current_v_m_s: -0.04
+  archival_storm:
+    storm_name: Florida_Keys_Hurricane_1919
+    year: 1919
+    eye_lat: 24.60
+    eye_lon: -82.80
+    v_max_m_s: 66.9
+    p_central_hpa: 927.0
+    r_max_km: 27.8
+downstream_evidence:
+  description: >-
+    US Navy submarine chaser SC-203 spotted protruding masts & floating
+    wreckage off Half Moon Shoal
+  lat: 24.64
+  lon: -82.51
+  hours_after_sink: 2.0
+  uncertainty_m: 3500.0
+ground_truth:
+  lat: 24.5737
+  lon: -82.4939

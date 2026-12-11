@@ -203,18 +203,29 @@ class ConvoyCohesionEvaluator:
         geojson_path: str = "data/networks/caribbean_convoy_routes.geojson",
         model: Optional[ConvoyBreakdownGNN] = None,
         weights_path: Optional[str] = "data/processed/convoy_gnn.pt",
+        wrecks_csv: str = "data/processed/multi_source_shipwrecks.csv",
     ) -> None:
-        """Initialize convoy evaluator with network graph and GNN model."""
-        self.graph, self.node_to_idx, self.edge_records, self.base_data = load_convoy_network(geojson_path)
+        """Initialize convoy evaluator with network graph, empirical corridor risk, and GNN model."""
+        from src.modules.data_loaders import resolve_data_path
+
+        resolved_geojson = str(resolve_data_path(geojson_path)) if not os.path.exists(geojson_path) else geojson_path
+        self.graph, self.node_to_idx, self.edge_records, self.base_data = load_convoy_network(resolved_geojson)
         self.idx_to_node = {idx: nid for nid, idx in self.node_to_idx.items()}
+        emp_tensor = _compute_empirical_corridor_wreck_risk_from_edges(self.edge_records, wrecks_csv=wrecks_csv)
+        self.empirical_corridor_risk = emp_tensor.squeeze(-1).numpy()
+        self.has_empirical_risk = bool(float(emp_tensor.max().item()) > 0.0)
 
         if model is not None:
             self.model = model
         else:
             self.model = ConvoyBreakdownGNN(node_dim=6, edge_dim=5, hidden_dim=32)
-            if weights_path and os.path.exists(weights_path):
-                state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
-                self.model.load_state_dict(state_dict)
+            if weights_path:
+                resolved_weights = (
+                    weights_path if os.path.exists(weights_path) else str(resolve_data_path(weights_path))
+                )
+                if os.path.exists(resolved_weights):
+                    state_dict = torch.load(resolved_weights, map_location="cpu", weights_only=True)
+                    self.model.load_state_dict(state_dict)
             self.model.eval()
 
     def build_dynamic_features(
@@ -267,20 +278,31 @@ class ConvoyCohesionEvaluator:
             )
 
             dist_nmi = e_rec["distance_nmi"]
-            hazard = e_rec["hazard_level"]
+            raw_hazard = float(e_rec["hazard_level"])
+            if self.has_empirical_risk:
+                emp_h = float(self.empirical_corridor_risk[e_idx])
+                hazard = 0.65 * raw_hazard + 0.35 * emp_h
+            else:
+                hazard = raw_hazard
             curr_spd = e_rec["current_knots"]
 
             if cyclone is not None:
-                mid_lat = (src_data["lat"] + dst_data["lat"]) / 2.0
-                mid_lon = (src_data["lon"] + dst_data["lon"]) / 2.0
+                mid_lon, mid_lat = _polyline_midpoint(e_rec["coordinates"])
                 u_w, v_w, _ = cyclone.evaluate_at_point(mid_lat, mid_lon)
+                wind_spd_mid = math.hypot(u_w, v_w)
                 wind_bearing = (math.degrees(math.atan2(u_w, v_w)) + 360.0) % 360.0
                 # Headwind opposition: wind_bearing is direction wind blows TO, bearing_deg is route direction TO.
                 # Opposing headwind (angle_diff == 180 deg) -> +1.0; tailwind (0 deg) -> -1.0.
                 angle_diff_rad = math.radians(abs((wind_bearing - bearing_deg + 180.0) % 360.0 - 180.0))
                 headwind_component = -math.cos(angle_diff_rad)
                 dist_mid_cyclone = haversine_distance_m(mid_lat, mid_lon, cyclone.eye_lat, cyclone.eye_lon) / 1000.0
-                storm_intensity = max(0.0, 1.0 - (dist_mid_cyclone / 400.0))
+                prox_factor = max(0.0, 1.0 - (dist_mid_cyclone / 450.0))
+                wind_factor = min(1.5, (wind_spd_mid / 35.0) ** 1.3)
+                storm_intensity = (
+                    0.45 * prox_factor + 0.55 * wind_factor
+                    if dist_mid_cyclone <= 600.0
+                    else 0.25 * wind_factor
+                )
             else:
                 headwind_component = 0.0
                 storm_intensity = 0.0
@@ -498,17 +520,20 @@ def sample_ibtracs_storm_scenes(
     return fallback_train, fallback_val
 
 
-def _compute_empirical_corridor_wreck_risk(
-    evaluator: ConvoyCohesionEvaluator,
+def _compute_empirical_corridor_wreck_risk_from_edges(
+    edge_records: List[Dict[str, Any]],
     wrecks_csv: str = "data/processed/multi_source_shipwrecks.csv",
     radius_km: float = 65.0,
 ) -> torch.Tensor:
-    """Compute normalized empirical historical shipwreck density along each route corridor (0..1)."""
+    """Compute normalized empirical historical shipwreck density along each route corridor (0..1) from train split."""
     from pathlib import Path
     import pandas as pd
+    from src.modules.data_loaders import resolve_data_path
 
-    n_edges = len(evaluator.edge_records)
+    n_edges = len(edge_records)
     path = Path(wrecks_csv)
+    if not path.exists():
+        path = resolve_data_path(wrecks_csv)
     if not path.exists():
         return torch.zeros((n_edges, 1), dtype=torch.float32)
 
@@ -521,9 +546,8 @@ def _compute_empirical_corridor_wreck_risk(
     w_lons = df["wreck_lon"].to_numpy(dtype=np.float64)
 
     counts = np.zeros(n_edges, dtype=np.float64)
-    for i, rec in enumerate(evaluator.edge_records):
+    for i, rec in enumerate(edge_records):
         mid_lon, mid_lat = _polyline_midpoint(rec["coordinates"])
-        # Fast bounding box prefilter before exact haversine
         mask = (np.abs(w_lats - mid_lat) <= 1.0) & (np.abs(w_lons - mid_lon) <= 1.0)
         cand_la = w_lats[mask]
         cand_lo = w_lons[mask]
@@ -539,30 +563,60 @@ def _compute_empirical_corridor_wreck_risk(
     return torch.tensor(counts, dtype=torch.float32).unsqueeze(-1)
 
 
+def _compute_empirical_corridor_wreck_risk(
+    evaluator: ConvoyCohesionEvaluator,
+    wrecks_csv: str = "data/processed/multi_source_shipwrecks.csv",
+    radius_km: float = 65.0,
+) -> torch.Tensor:
+    """Compute normalized empirical historical shipwreck density along each route corridor (0..1)."""
+    return _compute_empirical_corridor_wreck_risk_from_edges(
+        evaluator.edge_records, wrecks_csv=wrecks_csv, radius_km=radius_km
+    )
+
+
+def _sample_scene_fleet_positions(
+    evaluator: ConvoyCohesionEvaluator,
+    scene_idx: int,
+) -> Dict[str, int]:
+    """Generate deterministic non-zero colonial convoy distributions across active ports and chokepoints."""
+    rng = np.random.default_rng(100 + scene_idx)
+    positions: Dict[str, int] = {}
+    for nid in evaluator.node_to_idx:
+        ntype = evaluator.graph.nodes[nid].get("node_type", "waypoint")
+        if ntype in ("port", "choke_point"):
+            positions[nid] = int(rng.integers(2, 12))
+        elif rng.random() < 0.4:
+            positions[nid] = int(rng.integers(1, 7))
+    return positions
+
+
 def _compute_edge_physical_targets(
     evaluator: ConvoyCohesionEvaluator,
+    x: torch.Tensor,
     edge_attr: torch.Tensor,
     cyclone: Optional[TropicalCyclone],
     empirical_wreck_risk: torch.Tensor,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Compute physically grounded detachment probabilities and local cyclone-aligned scatter vectors."""
-    hazard = edge_attr[:, 1:2]
+    # Note: edge_attr[:, 1:2] already blends GeoJSON hazard (0.65) and training empirical wreck risk (0.35)
+    blended_hazard = edge_attr[:, 1:2]
     headwind = torch.clamp(edge_attr[:, 3:4], min=0.0)
     storm_int = edge_attr[:, 4:5]
+    src_indices = evaluator.base_data.edge_index[0]
+    fleet_crowding = torch.clamp(x[src_indices, 5:6], 0.0, 2.0)
 
     target_p = torch.clamp(
-        hazard * 0.30 + empirical_wreck_risk * 0.20 + storm_int * 0.45 + headwind * 0.25,
+        blended_hazard * 0.42 + storm_int * 0.42 + headwind * 0.22 + fleet_crowding * 0.04,
         0.0,
         0.95,
     )
 
-    # Align scatter vector with actual local storm wind vector at corridor midpoint (not hardcoded direction)
+    # Align scatter vector with actual local storm wind vector at corridor midpoint
     scatter_rows = []
     for rec in evaluator.edge_records:
         if cyclone is not None:
             mid_lon, mid_lat = _polyline_midpoint(rec["coordinates"])
             uc, vc, _ = cyclone.evaluate_at_point(mid_lat, mid_lon)
-            # ~3.5% leeway drift velocity capped to [-2.8, 2.8] m/s
             su = max(-2.8, min(2.8, 0.035 * uc))
             sv = max(-2.8, min(2.8, 0.035 * vc))
             scatter_rows.append([su, sv])
@@ -592,18 +646,22 @@ def train_convoy_gnn(
 
     train_cyclones, val_cyclones = sample_ibtracs_storm_scenes(ibtracs_path=ibtracs_path)
     emp_risk = _compute_empirical_corridor_wreck_risk(evaluator, wrecks_csv=wrecks_csv)
+    evaluator.empirical_corridor_risk = emp_risk.squeeze(-1).numpy()
+    evaluator.has_empirical_risk = bool(float(emp_risk.max().item()) > 0.0)
 
-    # Precompute dynamic graph tensors per storm scene for fast, deterministic epochs
+    # Precompute dynamic graph tensors per storm scene with varied non-zero fleet densities
     train_scenes = []
-    for cyc in train_cyclones:
-        x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc)
-        tp, ts = _compute_edge_physical_targets(evaluator, edge_attr, cyc, emp_risk)
+    for s_idx, cyc in enumerate(train_cyclones):
+        fleet_pos = _sample_scene_fleet_positions(evaluator, scene_idx=s_idx)
+        x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc, fleet_positions=fleet_pos)
+        tp, ts = _compute_edge_physical_targets(evaluator, x, edge_attr, cyc, emp_risk)
         train_scenes.append((x, edge_attr, tp, ts))
 
     val_scenes = []
-    for cyc in val_cyclones:
-        x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc)
-        tp, ts = _compute_edge_physical_targets(evaluator, edge_attr, cyc, emp_risk)
+    for s_idx, cyc in enumerate(val_cyclones):
+        fleet_pos = _sample_scene_fleet_positions(evaluator, scene_idx=500 + s_idx)
+        x, edge_attr = evaluator.build_dynamic_features(cyclone=cyc, fleet_positions=fleet_pos)
+        tp, ts = _compute_edge_physical_targets(evaluator, x, edge_attr, cyc, emp_risk)
         val_scenes.append((x, edge_attr, tp, ts))
 
     loss_history: List[float] = []

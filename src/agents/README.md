@@ -1,6 +1,6 @@
-# Archival Intelligence, LLM Parsers & Quality Judges (`src/agents/`)
+# Archival Intelligence, LLM Parsers & Quality Judges (`src/ingest/` & `src/agents/`)
 
-This package parses unstructured historical maritime records (logbooks, court-martial inquiries, colonial dispatches, and encyclopedia articles) into structured vessel and loss parameters with calibrated spatial and temporal uncertainty priors.
+Canonical implementations of structured archival extraction (`parser.py`), Kev/Jev and physical-rule verification (`judge.py`), extraction schemas (`schemas.py`), and epistemic uncertainty prior calibration (`epistemic.py`) live in `src/ingest/` alongside `dossier.py` and `archival_intake.py`. The `src/agents/` package preserves backward-compatible re-exports of these symbols.
 
 ---
 
@@ -10,7 +10,7 @@ Generative extraction connects to any OpenAI-compatible LLM endpoint (such as lo
 
 ```mermaid
 flowchart TD
-    RAW["Raw Archival Text<br/>(Voyage logs, colonial dispatches, casualty records)"] --> LLM["1. Generative Extraction Engine<br/>(OpenAI-Compatible LLM Endpoint)<br/>• Resolves narrative ship descriptions<br/>• Extracts structured JSON attributes<br/>• Optional DoRA fine-tuning scaffold"]
+    RAW["Raw Archival Text<br/>(Voyage logs, colonial dispatches, casualty records)"] --> LLM["1. Generative Extraction Engine<br/>(OpenAI-Compatible LLM Endpoint)<br/>• Resolves narrative ship descriptions<br/>• Extracts structured JSON attributes"]
 
     LLM --> JSON["Extracted Structured Record<br/>(mast_count, rig_type, draft, tonnage)"]
 
@@ -46,8 +46,6 @@ Historical accounts vary widely in positional accuracy. The epistemic calibrator
 
 ---
 
-## 4. Endpoint Configuration & Adapter Scaffold
+## 4. Endpoint Configuration
 
 Extraction clients (`parser.py`, `judge.py`) target OpenAI-compatible HTTP endpoints (`/v1/chat/completions` and `/v1/systemone`) configured via `LLM_HOST_URL` in `.env` (for example `http://localhost:8080/v1` for `llama-server`, `http://localhost:8000/v1` for `vLLM`, or `http://localhost:11434/v1` for `Ollama`).
-
-[`train_domain_model.py`](train_domain_model.py) provides instruction formatting and a **DoRA (Weight-Decomposed Low-Rank Adaptation)** PEFT configuration for supervised fine-tuning on structured historical casualty records.

@@ -7,12 +7,23 @@ from typing import Any, Dict, List, Mapping, Optional
 from src.models.validation import CaseBenchmarkResult
 
 
-def _rings_to_geojson_geometry(rings: List[List[List[float]]]) -> Optional[Dict[str, Any]]:
-    if not rings:
+def _rings_to_geojson_geometry(polygons: List[Any]) -> Optional[Dict[str, Any]]:
+    """Normalize single-ring or holed polygon ring lists `[exterior_ring, hole1, ...]` to RFC 7946 GeoJSON."""
+    if not polygons:
         return None
-    if len(rings) == 1:
-        return {"type": "Polygon", "coordinates": [rings[0]]}
-    return {"type": "MultiPolygon", "coordinates": [[r] for r in rings]}
+    norm_polys: List[List[List[List[float]]]] = []
+    for item in polygons:
+        if not item:
+            continue
+        if isinstance(item[0][0], (int, float)):
+            norm_polys.append([item])
+        else:
+            norm_polys.append(item)
+    if not norm_polys:
+        return None
+    if len(norm_polys) == 1:
+        return {"type": "Polygon", "coordinates": norm_polys[0]}
+    return {"type": "MultiPolygon", "coordinates": norm_polys}
 
 
 def serialize_case_for_map(case_key: str, res: CaseBenchmarkResult) -> Dict[str, Any]:
@@ -38,7 +49,15 @@ def serialize_case_for_map(case_key: str, res: CaseBenchmarkResult) -> Dict[str,
             })
 
     bwd_points: List[Dict[str, Any]] = []
-    if bi is not None and bi.backward_result is not None:
+    if kde is not None and kde.bwd_seafloor_lats and kde.bwd_seafloor_lons:
+        n_bwd = min(len(kde.bwd_seafloor_lats), len(kde.bwd_seafloor_lons))
+        bstep = max(1, n_bwd // 300)
+        for idx in range(0, n_bwd, bstep):
+            bwd_points.append({
+                "lat": round(float(kde.bwd_seafloor_lats[idx]), 5),
+                "lon": round(float(kde.bwd_seafloor_lons[idx]), 5),
+            })
+    elif bi is not None and bi.backward_result is not None:
         bstep = max(1, len(bi.backward_result.valid_particles) // 300)
         for p in bi.backward_result.valid_particles[::bstep]:
             bwd_points.append({
@@ -279,6 +298,12 @@ function esc(s) {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function fmtCoord(lat, lon) {
+  const latHem = lat >= 0 ? "N" : "S";
+  const lonHem = lon >= 0 ? "E" : "W";
+  return `${Math.abs(lat).toFixed(4)}&deg;${latHem}, ${Math.abs(lon).toFixed(4)}&deg;${lonHem}`;
+}
+
 function renderCase(key) {
   const c = CASES[key];
   if (!c) return;
@@ -320,16 +345,25 @@ function renderCase(key) {
     }
   });
 
-  // Forward particle cloud
-  const stateColors = { grounded_on_reef: "#22c55e", foundered: "#60a5fa", floating: "#cbd5e1" };
+  // Forward particle cloud (distinct colors for reef grounding, deep foundering, and still-floating states)
+  const stateColors = {
+    grounded_on_reef: "#22c55e",
+    foundered: "#3b82f6",
+    sailing_damaged: "#facc15",
+    heaved_to: "#facc15",
+    jettisoning_cargo: "#facc15",
+    derelict_dead_drift: "#facc15",
+    floating: "#facc15"
+  };
   c.forward_particles.forEach((p) => {
+    const col = stateColors[p.state] || "#facc15";
     L.circleMarker([p.lat, p.lon], {
-      radius: 2.6, color: stateColors[p.state] || "#93c5fd",
-      fillColor: stateColors[p.state] || "#93c5fd", fillOpacity: 0.65, weight: 0.5
+      radius: 2.6, color: col,
+      fillColor: col, fillOpacity: 0.68, weight: 0.5
     }).addTo(particleGroup);
   });
 
-  // Backward clue cloud
+  // Backward seafloor-projected clue cloud
   c.backward_particles.forEach((p) => {
     L.circleMarker([p.lat, p.lon], {
       radius: 2.6, color: "#c084fc", fillColor: "#c084fc", fillOpacity: 0.65, weight: 0.5
@@ -340,7 +374,7 @@ function renderCase(key) {
   L.circleMarker([c.lkp.lat, c.lkp.lon], {
     radius: 7, color: "#0ea5e9", weight: 2.5, fillColor: "#e0f2fe", fillOpacity: 0.95
   }).bindPopup(
-    `<b>Archival LKP</b><br>${esc(c.name)} (${c.year})<br>Coords: ${c.lkp.lat.toFixed(4)}&deg;N, ${c.lkp.lon.toFixed(4)}&deg;E<br>Provenance: ${esc(c.lkp.provenance)} (Tier ${c.lkp.credibility_tier})`
+    `<b>Archival LKP</b><br>${esc(c.name)} (${c.year})<br>Coords: ${fmtCoord(c.lkp.lat, c.lkp.lon)}<br>Provenance: ${esc(c.lkp.provenance)} (Tier ${c.lkp.credibility_tier})`
   ).addTo(anchorGroup);
 
   // Downstream evidence pin
@@ -350,7 +384,7 @@ function renderCase(key) {
     L.circleMarker([ev.lat, ev.lon], {
       radius: 7, color: "#a855f7", weight: 2.5, fillColor: "#f3e8ff", fillOpacity: 0.95
     }).bindPopup(
-      `<b>Downstream Evidence (+${ev.hours_after_sink} h)</b><br>${esc(ev.description)}<br>Coords: ${ev.lat.toFixed(4)}&deg;N, ${ev.lon.toFixed(4)}&deg;E`
+      `<b>Downstream Evidence (+${ev.hours_after_sink} h)</b><br>${esc(ev.description)}<br>Coords: ${fmtCoord(ev.lat, ev.lon)}`
     ).addTo(anchorGroup);
   }
 
@@ -358,7 +392,7 @@ function renderCase(key) {
   L.circleMarker([c.map_centroid.lat, c.map_centroid.lon], {
     radius: 8, color: "#dc2626", weight: 2.5, fillColor: "#fef08a", fillOpacity: 1.0
   }).bindPopup(
-    `<b>Predicted MAP Search Centroid</b><br>Coords: <b>${c.map_centroid.lat.toFixed(4)}&deg;, ${c.map_centroid.lon.toFixed(4)}&deg;</b><br>Mean Depth: ${c.map_centroid.predicted_depth_m} m<br>95% HPD Area: ${c.metrics.area_95_km2} km&sup2; (SAR ${c.metrics.sar_pct}%)`
+    `<b>Predicted MAP Search Centroid</b><br>Coords: <b>${fmtCoord(c.map_centroid.lat, c.map_centroid.lon)}</b><br>Mean Depth: ${c.map_centroid.predicted_depth_m} m<br>95% HPD Area: ${c.metrics.area_95_km2} km&sup2; (SAR ${c.metrics.sar_pct}%)`
   ).addTo(anchorGroup);
 
   // Ground truth pin (benchmarks only)
@@ -368,7 +402,7 @@ function renderCase(key) {
     L.circleMarker([gt.lat, gt.lon], {
       radius: 8, color: "#15803d", weight: 2.5, fillColor: "#4ade80", fillOpacity: 1.0
     }).bindPopup(
-      `<b>Confirmed Archaeological Ground Truth</b><br>Coords: ${gt.lat.toFixed(4)}&deg;, ${gt.lon.toFixed(4)}&deg;<br>Centroid Error: <b>${gt.centroid_error_km} km</b> (${gt.centroid_error_nmi} nmi)<br>Contained: 50%=${gt.in_50}, 80%=${gt.in_80}, 95%=${gt.in_95}`
+      `<b>Confirmed Archaeological Ground Truth</b><br>Coords: ${fmtCoord(gt.lat, gt.lon)}<br>Centroid Error: <b>${gt.centroid_error_km} km</b> (${gt.centroid_error_nmi} nmi)<br>Contained: 50%=${gt.in_50}, 80%=${gt.in_80}, 95%=${gt.in_95}`
     ).addTo(anchorGroup);
   }
 
@@ -397,7 +431,7 @@ function renderCase(key) {
   const gtHtml = c.ground_truth ? `
     <h2>Ground Truth Validation</h2>
     <table class="kv">
-      <tr><td>Confirmed Site</td><td>${c.ground_truth.lat.toFixed(4)}, ${c.ground_truth.lon.toFixed(4)}</td></tr>
+      <tr><td>Confirmed Site</td><td>${fmtCoord(c.ground_truth.lat, c.ground_truth.lon)}</td></tr>
       <tr><td>MAP Error</td><td>${c.ground_truth.centroid_error_km} km (${c.ground_truth.centroid_error_nmi} nmi)</td></tr>
       <tr><td>HPD Containment</td><td>50%: ${c.ground_truth.in_50 ? "Yes" : "No"} | 80%: ${c.ground_truth.in_80 ? "Yes" : "No"} | 95%: ${c.ground_truth.in_95 ? "Yes" : "No"}</td></tr>
     </table>` : "";
@@ -424,9 +458,9 @@ function renderCase(key) {
     </div>
     <h2>Priority Search Target (MAP)</h2>
     <table class="kv">
-      <tr><td>MAP Coordinates</td><td><b>${c.map_centroid.lat.toFixed(4)}&deg;, ${c.map_centroid.lon.toFixed(4)}&deg;</b></td></tr>
+      <tr><td>MAP Coordinates</td><td><b>${fmtCoord(c.map_centroid.lat, c.map_centroid.lon)}</b></td></tr>
       <tr><td>Predicted Depth</td><td>${c.map_centroid.predicted_depth_m} m</td></tr>
-      <tr><td>Archival LKP</td><td>${c.lkp.lat.toFixed(4)}&deg;, ${c.lkp.lon.toFixed(4)}&deg; (Tier ${c.lkp.credibility_tier})</td></tr>
+      <tr><td>Archival LKP</td><td>${fmtCoord(c.lkp.lat, c.lkp.lon)} (Tier ${c.lkp.credibility_tier})</td></tr>
       <tr><td>Particles (G / F / Fl)</td><td>${c.metrics.grounded_n} / ${c.metrics.foundered_n} / ${c.metrics.floating_n}</td></tr>
     </table>
     <div style="margin-top:6px;">
@@ -454,6 +488,10 @@ function renderCase(key) {
       <div class="leg-item"><span class="swatch" style="background:#ef4444;"></span>50% HPD</div>
       <div class="leg-item"><span class="swatch" style="background:#f59e0b;"></span>80% HPD</div>
       <div class="leg-item"><span class="swatch" style="background:#14b8a6;"></span>95% HPD</div>
+      <div class="leg-item"><span class="dot" style="background:#22c55e;"></span>Grounded</div>
+      <div class="leg-item"><span class="dot" style="background:#3b82f6;"></span>Foundered</div>
+      <div class="leg-item"><span class="dot" style="background:#facc15;"></span>Floating</div>
+      <div class="leg-item"><span class="dot" style="background:#c084fc;"></span>Backtracked</div>
       <div class="leg-item"><span class="dot" style="background:#fef08a;border:2px solid #dc2626;"></span>MAP</div>
       <div class="leg-item"><span class="dot" style="background:#e0f2fe;border:2px solid #0ea5e9;"></span>LKP</div>
       <div class="leg-item"><span class="dot" style="background:#f3e8ff;border:2px solid #a855f7;"></span>Debris/Clue</div>

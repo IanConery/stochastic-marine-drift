@@ -61,7 +61,7 @@ def test_draft_dossier_from_text_deterministic():
 )
 def test_draft_dossier_from_name_corpus():
     """Corpus lookup drafts a ready-to-run dossier for known archival vessels."""
-    dossier = draft_dossier_from_name("HMS Atalanta")
+    dossier = draft_dossier_from_name("HMS Atalanta", allow_reanalysis_network=False)
     assert "Atalanta" in dossier.vessel_name
     assert dossier.lkp.lat != 0.0
     assert dossier.vessel.windage_ratio if hasattr(dossier.vessel, "windage_ratio") else dossier.vessel.length_m > 10.0
@@ -70,17 +70,25 @@ def test_draft_dossier_from_name_corpus():
 
 
 def test_extract_hpd_contour_polygons_non_rectangular():
-    """True contourpy HPD extraction produces closed non-rectangular polygons."""
+    """True contourpy HPD extraction produces closed non-rectangular polygons and preserves interior holes."""
     lats = np.linspace(24.0, 25.0, 41)
     lons = np.linspace(-83.0, -82.0, 41)
     LON, LAT = np.meshgrid(lons, lats)
     density = np.exp(-((LAT - 24.5) ** 2 / 0.02 + (LON + 82.5) ** 2 / 0.02))
     norm = density / density.sum()
-    rings = extract_hpd_contour_polygons(lons, lats, density, threshold=float(norm.max()) * 0.25)
-    assert len(rings) >= 1
-    ring = rings[0]
-    assert len(ring) > 10  # Smooth curved polygon, not a 5-point rectangle
-    assert ring[0] == ring[-1]
+    polys = extract_hpd_contour_polygons(lons, lats, density, threshold=float(norm.max()) * 0.25)
+    assert len(polys) >= 1
+    exterior_ring = polys[0][0]
+    assert len(exterior_ring) > 10  # Smooth curved polygon, not a 5-point rectangle
+    assert exterior_ring[0] == exterior_ring[-1]
+
+    # Annular (ring-shaped) density must extract [exterior_ring, hole_ring]
+    r2 = (LAT - 24.5) ** 2 + (LON + 82.5) ** 2
+    annular = np.exp(-((np.sqrt(r2) - 0.22) ** 2) / 0.004)
+    ann_norm = annular / annular.sum()
+    ann_polys = extract_hpd_contour_polygons(lons, lats, annular, threshold=float(ann_norm.max()) * 0.45)
+    assert len(ann_polys) >= 1
+    assert len(ann_polys[0]) >= 2  # Exterior ring + interior hole ring
 
 
 def test_map_viewer_and_cli_smoke(tmp_path: Path):
@@ -107,13 +115,23 @@ def test_map_viewer_and_cli_smoke(tmp_path: Path):
     assert "leaflet" in html_text.lower()
     assert "Nuestra Senora de Atocha" in html_text
     assert "HPD Search Contours" in html_text
+    assert "fmtCoord" in html_text
+    assert "sailing_damaged" in html_text
 
-    # CLI smoke test (drafting only — instant)
+    # CLI smoke test (offline drafting — instant)
     out_yaml = tmp_path / "draft.yaml"
     txt_file = tmp_path / "note.txt"
     txt_file.write_text("SS Test Ship, 300 ft steel freighter, 4000 tons, lost 1942 near 25.10 N, 80.05 W.", encoding="utf-8")
     proc = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/run_search.py"), "--draft-text", str(txt_file), "--save-dossier", str(out_yaml)],
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/run_search.py"),
+            "--offline",
+            "--draft-text",
+            str(txt_file),
+            "--save-dossier",
+            str(out_yaml),
+        ],
         capture_output=True,
         text=True,
         check=True,

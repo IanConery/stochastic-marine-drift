@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import joblib
 import numpy as np
+import pandas as pd
 
 from src.modules.data_loaders import (
     DEFAULT_CURRENTS_PATH,
@@ -37,9 +38,14 @@ from src.modules.data_loaders import (
     resolve_best_bathymetry_path,
     resolve_data_path,
 )
+from src.modules.extreme_event import (
+    blend_cyclone_and_ambient_wind,
+    cyclone_eye_distance_and_rmw_km,
+)
+from src.modules.reanalysis import HistoricalReanalysisProvider
 from src.profiles.presets import profile_from_physical_dimensions
 from src.profiles.vessel_class import RigType, VesselProfile
-from src.utils.geo import haversine_distance_m, lat_lon_to_meters_offsets
+from src.utils.geo import METERS_PER_DEGREE_LAT, haversine_distance_m, lat_lon_to_meters_offsets
 
 DEFAULT_PAIRED_WRECKS_PATH = "data/paired_found_wrecks.json"
 DEFAULT_INVERSE_MODEL_PATH = "data/processed/inverse_backtracker_model.pkl"
@@ -66,6 +72,8 @@ class PairedFoundWreck:
     profile: VesselProfile
     u10_wind_m_s: Optional[float] = None
     v10_wind_m_s: Optional[float] = None
+    benchmark_role: str = "calibration"
+    reanalysis_wind_source: Optional[str] = None
 
     @property
     def observed_reverse_offset_m(self) -> Tuple[float, float]:
@@ -119,6 +127,8 @@ def load_paired_found_wrecks(
                 profile=prof,
                 u10_wind_m_s=float(r["u10_wind_m_s"]) if r.get("u10_wind_m_s") is not None else None,
                 v10_wind_m_s=float(r["v10_wind_m_s"]) if r.get("v10_wind_m_s") is not None else None,
+                benchmark_role=str(r.get("benchmark_role", "calibration")),
+                reanalysis_wind_source=r.get("reanalysis_wind_source"),
             )
         )
     return wrecks
@@ -143,18 +153,29 @@ def _resolve_wreck_environment(
     tracks_df: Any,
     bathy_grid: Any,
 ) -> Dict[str, float]:
-    """Resolve NOAA surface current, storm/synoptic wind, and depth for a paired found wreck."""
-    mid_lat = 0.5 * (wreck.anchor_lat + wreck.resting_lat)
-    mid_lon = 0.5 * (wreck.anchor_lon + wreck.resting_lon)
+    """Resolve NOAA surface current, storm/synoptic wind, and depth strictly at anchor (no resting leakage)."""
+    anc_lat = wreck.anchor_lat
+    anc_lon = wreck.anchor_lon
     month = _parse_month(wreck.loss_date_iso)
 
     if curr_grid is not None:
-        u_curr, v_curr = curr_grid.sample_velocity_bilinear(mid_lat, mid_lon, month=month, fallback=(0.15, 0.05))
+        u_curr, v_curr = curr_grid.sample_velocity_bilinear(anc_lat, anc_lon, month=month, fallback=(0.15, 0.05))
     else:
         u_curr, v_curr = 0.15, 0.05
 
-    u_wind = wreck.u10_wind_m_s if wreck.u10_wind_m_s is not None else -6.0
-    v_wind = wreck.v10_wind_m_s if wreck.v10_wind_m_s is not None else -1.5
+    u_wind = wreck.u10_wind_m_s
+    v_wind = wreck.v10_wind_m_s
+    if (u_wind is None or v_wind is None) and wreck.loss_date_iso:
+        snap = HistoricalReanalysisProvider(allow_network=False).get_forcing(
+            anc_lat, anc_lon, wreck.loss_date_iso
+        )
+        if snap is not None:
+            u_wind = snap.u10_wind_m_s
+            v_wind = snap.v10_wind_m_s
+    if u_wind is None:
+        u_wind = -6.0
+    if v_wind is None:
+        v_wind = -1.5
 
     # Resolve real IBTrACS cyclone wind at loss timestamp when post-1851 and storm passed within 400 km
     if tracks_df is not None and wreck.year >= 1851 and wreck.loss_date_iso:
@@ -164,32 +185,34 @@ def _resolve_wreck_environment(
             day_sub = sub[sub["iso_time"].dt.strftime("%Y-%m-%d") == ts_prefix[:10]]
             if not day_sub.empty:
                 dists = [
-                    haversine_distance_m(mid_lat, mid_lon, float(r.lat), float(r.lon)) / 1000.0
+                    haversine_distance_m(anc_lat, anc_lon, float(r.lat), float(r.lon)) / 1000.0
                     for r in day_sub.itertuples(index=False)
                 ]
                 best_i = int(np.argmin(dists))
                 if dists[best_i] <= 400.0:
                     row = day_sub.iloc[best_i]
-                    track = build_ibtracs_storm_track(tracks_df, sid=str(row["sid"]), ref_time=row["iso_time"])
+                    ref_ts = row["iso_time"]
+                    if len(ts_prefix) >= 13:
+                        try:
+                            parsed_ts = pd.Timestamp(ts_prefix)
+                            if parsed_ts.tzinfo is not None:
+                                parsed_ts = parsed_ts.tz_convert("UTC").tz_localize(None)
+                            ref_ts = parsed_ts
+                        except Exception:
+                            ref_ts = row["iso_time"]
+                    track = build_ibtracs_storm_track(tracks_df, sid=str(row["sid"]), ref_time=ref_ts)
                     storm = track if track is not None else ibtracs_row_to_cyclone(row)
-                    # Evaluate storm wind averaged across the drift interval [0, drift_hours_est]
-                    if wreck.drift_hours_est >= 1.0:
-                        uc0, vc0, _ = storm.evaluate_at_time(wreck.anchor_lat, wreck.anchor_lon, elapsed_hours=0.0)
-                        uc1, vc1, _ = storm.evaluate_at_time(
-                            wreck.resting_lat, wreck.resting_lon, elapsed_hours=wreck.drift_hours_est
+                    t_eval = 0.5 * max(0.0, wreck.drift_hours_est)
+                    u_cyc, v_cyc, _ = storm.evaluate_at_time(anc_lat, anc_lon, elapsed_hours=t_eval)
+                    eye_info = cyclone_eye_distance_and_rmw_km(storm, anc_lat, anc_lon, elapsed_hours=t_eval)
+                    if eye_info is not None:
+                        u_wind, v_wind = blend_cyclone_and_ambient_wind(
+                            u_wind, v_wind, u_cyc, v_cyc, dist_to_eye_km=eye_info[0], r_max_km=eye_info[1]
                         )
-                        u_cyc, v_cyc = 0.5 * (uc0 + uc1), 0.5 * (vc0 + vc1)
-                    else:
-                        u_cyc, v_cyc, _ = storm.evaluate_at_time(mid_lat, mid_lon, elapsed_hours=0.0)
-                    if wreck.u10_wind_m_s is None:
-                        u_wind, v_wind = u_cyc, v_cyc
-                    else:
-                        u_wind += u_cyc
-                        v_wind += v_cyc
 
     depth = wreck.water_depth_m
     if depth <= 0.0 and bathy_grid is not None:
-        depth = max(2.0, float(bathy_grid.sample_depth_bilinear(wreck.resting_lat, wreck.resting_lon)))
+        depth = max(2.0, float(bathy_grid.sample_depth_bilinear(anc_lat, anc_lon)))
 
     return {
         "u_curr": float(u_curr),
@@ -354,27 +377,43 @@ class InverseBacktrackModel:
         log_like = np.zeros((n_lat, n_lon), dtype=np.float64)
 
         cos_ref = max(0.05, math.cos(math.radians(lkp_lat)))
-        m_per_lat = 111320.0
-        m_per_lon = 111320.0 * cos_ref
+        m_per_lat = METERS_PER_DEGREE_LAT
+        m_per_lon = METERS_PER_DEGREE_LAT * cos_ref
+        u_curr_anc, v_curr_anc = env.sample_ocean_current(lkp_lat, lkp_lon)
 
         for i in range(n_lat):
             la = float(grid_lats[i])
             for j in range(n_lon):
                 lo = float(grid_lons[j])
-                depth_m = max(0.0, float(env.sample_water_depth(la, lo)))
+                raw_depth = float(env.sample_water_depth(la, lo))
                 # Dry land cells receive near-zero seafloor likelihood
-                if env.bathymetry_source is not None and env.sample_water_depth(la, lo) <= -1.0:
+                if (env.bathymetry_source is not None and raw_depth <= -1.0) or (
+                    getattr(env, "coastline_mask", None) is not None and env.coastline_mask.is_land(la, lo)
+                ):
                     log_like[i, j] = -40.0
                     continue
+                depth_m = max(0.0, raw_depth)
 
-                u_curr, v_curr = env.sample_ocean_current(la, lo)
+                uc_cand, vc_cand = env.sample_ocean_current(la, lo)
+                u_curr = 0.5 * (u_curr_anc + uc_cand)
+                v_curr = 0.5 * (v_curr_anc + vc_cand)
                 u_w_loc, v_w_loc = u_wind, v_wind
                 if env.active_cyclone is not None:
-                    # Sample midpoint storm forcing across [0, drift_hours]
+                    # Sample midpoint storm forcing across [0, drift_hours] and blend radially (C5)
                     uc0, vc0, _ = env.sample_cyclone_wind(lkp_lat, lkp_lon, elapsed_hours=0.0)
                     uc1, vc1, _ = env.sample_cyclone_wind(la, lo, elapsed_hours=drift_hours)
-                    u_w_loc = u_wind + 0.5 * (uc0 + uc1)
-                    v_w_loc = v_wind + 0.5 * (vc0 + vc1)
+                    u_cyc_mid = 0.5 * (uc0 + uc1)
+                    v_cyc_mid = 0.5 * (vc0 + vc1)
+                    eye_info = cyclone_eye_distance_and_rmw_km(
+                        env.active_cyclone,
+                        0.5 * (lkp_lat + la),
+                        0.5 * (lkp_lon + lo),
+                        elapsed_hours=0.5 * drift_hours,
+                    )
+                    if eye_info is not None:
+                        u_w_loc, v_w_loc = blend_cyclone_and_ambient_wind(
+                            u_wind, v_wind, u_cyc_mid, v_cyc_mid, dist_to_eye_km=eye_info[0], r_max_km=eye_info[1]
+                        )
 
                 rev_dx, rev_dy = self.predict_reverse_offset_m(
                     profile=profile,
@@ -388,7 +427,8 @@ class InverseBacktrackModel:
                 pred_lkp_lat = la + (rev_dy / m_per_lat)
                 pred_lkp_lon = lo + (rev_dx / m_per_lon)
 
-                err_x = (pred_lkp_lon - lkp_lon) * m_per_lon
+                dlon_deg = ((pred_lkp_lon - lkp_lon + 180.0) % 360.0) - 180.0
+                err_x = dlon_deg * m_per_lon
                 err_y = (pred_lkp_lat - lkp_lat) * m_per_lat
                 err2 = err_x * err_x + err_y * err_y
 
@@ -407,8 +447,16 @@ class InverseBacktrackModel:
         currents_path: str | Path = DEFAULT_CURRENTS_PATH,
         ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
         etopo_path: str | Path = DEFAULT_ETOPO_PATH,
+        exclude_blind_holdout: bool = True,
+        exclude_benchmarks: bool = True,
     ) -> "InverseBacktrackModel":
-        """Fit subsurface and surface inverse parameters on paired found wrecks with strict LOOCV."""
+        """Fit subsurface and surface inverse parameters on paired found wrecks with strict LOOCV.
+
+        When ``exclude_benchmarks=True`` and ``exclude_blind_holdout=True`` (both default to True),
+        records tagged ``benchmark_role='curated_benchmark'`` (all 10 historical benchmark wrecks)
+        and ``benchmark_role='blind_holdout'`` are strictly withheld from parameter estimation,
+        eliminating any circular overlap between inverse calibration and benchmark evaluation.
+        """
         curr_p = resolve_data_path(currents_path)
         curr_grid = load_ocean_currents(curr_p) if curr_p.exists() else None
         ib_p = resolve_data_path(ibtracs_path)
@@ -416,16 +464,30 @@ class InverseBacktrackModel:
         et_p = resolve_best_bathymetry_path(etopo_path)
         bathy_grid = load_etopo_bathymetry(et_p) if et_p.exists() else None
 
+        cal_wrecks = [
+            w
+            for w in wrecks
+            if not (exclude_blind_holdout and w.benchmark_role == "blind_holdout")
+            and not (exclude_benchmarks and w.benchmark_role == "curated_benchmark")
+        ]
+        blind_wrecks = [w for w in wrecks if w.benchmark_role == "blind_holdout"]
+        bench_withheld = [w for w in wrecks if exclude_benchmarks and w.benchmark_role == "curated_benchmark"]
+
         enriched: List[Tuple[PairedFoundWreck, Dict[str, float]]] = [
-            (w, _resolve_wreck_environment(w, curr_grid, tracks_df, bathy_grid)) for w in wrecks
+            (w, _resolve_wreck_environment(w, curr_grid, tracks_df, bathy_grid)) for w in cal_wrecks
+        ]
+        blind_enriched: List[Tuple[PairedFoundWreck, Dict[str, float]]] = [
+            (w, _resolve_wreck_environment(w, curr_grid, tracks_df, bathy_grid)) for w in blind_wrecks
         ]
         sps_samples = [(w, e) for w, e in enriched if w.anchor_type == "sps"]
         lkp_samples = [(w, e) for w, e in enriched if w.anchor_type == "lkp"]
 
         # 1. Fit subsurface current deflection & dispersion on SPS pairs
-        num = 0.0
-        den = 0.5  # Ridge prior centering beta_sub around 0.35
-        num += 0.5 * 0.35
+        # Prior weight in m^2 (~400 m characteristic navigational rounding scale) prevents 1-arc-min
+        # wartime coordinate rounding noise from overwhelming 50-200 m subsurface current displacements.
+        prior_m2 = 400.0 * 400.0
+        num = prior_m2 * 0.35
+        den = prior_m2
         sps_offsets_m: List[float] = []
         sps_depth_ratios: List[float] = []
         for w, env in sps_samples:
@@ -521,8 +583,28 @@ class InverseBacktrackModel:
                 )
                 transfer_pred_km.append(math.hypot(pdx - rdx, pdy - rdy) / 1000.0)
 
+        # 5. Strictly blind holdout evaluation on untouched ERA5-forced AWOIS wrecks
+        blind_zero_km: List[float] = []
+        blind_pred_km: List[float] = []
+        for w_b, env_b in blind_enriched:
+            rdx, rdy = w_b.observed_reverse_offset_m
+            blind_zero_km.append(math.hypot(rdx, rdy) / 1000.0)
+            pdx, pdy = self.predict_reverse_offset_m(
+                profile=w_b.profile,
+                drift_hours=w_b.drift_hours_est,
+                u_wind=env_b["u_wind"],
+                v_wind=env_b["v_wind"],
+                u_curr=env_b["u_curr"],
+                v_curr=env_b["v_curr"],
+                water_depth_m=env_b["depth_m"],
+            )
+            blind_pred_km.append(math.hypot(pdx - rdx, pdy - rdy) / 1000.0)
+
         self.metrics = {
-            "total_paired_wrecks": len(enriched),
+            "total_paired_wrecks": len(wrecks),
+            "calibration_wrecks": len(enriched),
+            "curated_benchmark_withheld_n": len(bench_withheld),
+            "blind_holdout_n": len(blind_enriched),
             "sps_pairs": len(sps_samples),
             "lkp_pairs": len(lkp_samples),
             "c_curr": round(self.c_curr, 4),
@@ -536,6 +618,8 @@ class InverseBacktrackModel:
             "modern_to_historical_n": len(hist_lkp),
             "modern_to_historical_naive_km": round(float(np.mean(transfer_zero_km)), 2) if transfer_zero_km else 0.0,
             "modern_to_historical_err_km": round(float(np.mean(transfer_pred_km)), 2) if transfer_pred_km else 0.0,
+            "blind_holdout_naive_km": round(float(np.mean(blind_zero_km)), 2) if blind_zero_km else 0.0,
+            "blind_holdout_err_km": round(float(np.mean(blind_pred_km)), 2) if blind_pred_km else 0.0,
             "sps_sigma_base_m": round(self.sps_sigma_base_m, 1),
             "lkp_sigma_per_hour_m": round(self.lkp_sigma_per_hour_m, 1),
         }

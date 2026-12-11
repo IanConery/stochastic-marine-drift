@@ -82,7 +82,7 @@ def test_real_ibtracs_resolution_and_genuine_seafloor_termination():
     if Path(DEFAULT_CURRENTS_PATH).exists():
         assert atocha_res.bidirectional.current_source_label == "noaa_aoml_gdp_m09"
     if Path(DEFAULT_FOUNDERING_MODEL_PATH).exists():
-        assert atocha_res.bidirectional.survival_model_label == "cox_ph_survival"
+        assert atocha_res.bidirectional.survival_model_label in ("empirical_logistic_survival", "cox_ph_survival")
     # Historical search disables pelagic GDP buoy residual by default (selectable explicitly for ablation)
     assert atocha_res.bidirectional.drift_residual_label == "none"
     if Path(DEFAULT_DRIFT_RESIDUAL_PATH).exists():
@@ -120,7 +120,7 @@ def test_expanded_cohort_and_missing_wrecks_end_to_end():
     assert report["mean_seafloor_termination_pct"] >= 70.0
 
     missing = runner.run_missing_wrecks(rng_seed=42)
-    assert len(missing) == len(MISSING_HISTORICAL_WRECKS) == 3
+    assert len(missing) == len(MISSING_HISTORICAL_WRECKS) == 6
     msq = missing["marine_sulphur_queen_1963"]
     assert msq.bidirectional is not None
     assert msq.bidirectional.kde_closure is not None

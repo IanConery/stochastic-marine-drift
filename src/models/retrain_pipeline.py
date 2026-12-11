@@ -1,9 +1,11 @@
 """Supervised model retraining and out-of-sample evaluation pipeline.
 
-Retrains the dynamic foundering survival model and convoy breakdown GNN
-on historical Caribbean shipwreck records joined with NOAA ETOPO1 bathymetry
-and IBTrACS cyclone tracks, evaluating Harrell's C-index, fixed-horizon Brier
-score, holdout backtracker SAR, and post-2010 IBTrACS GNN validation loss.
+Retrains the strictly pre-loss dynamic foundering hazard model, convoy breakdown GNN,
+climatological drift residual corrector, and paired-wreck inverse backtracker on
+historical Caribbean shipwreck records joined with NOAA ETOPO bathymetry and IBTrACS
+cyclone tracks. Evaluates holdout outcome concordance (ROC-AUC), Brier score,
+non-tautological out-of-sample localization SAR on strictly blind paired wrecks, and
+post-2010 IBTrACS GNN validation loss.
 """
 
 from dataclasses import dataclass
@@ -14,8 +16,7 @@ import os
 from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
-from lifelines.utils import concordance_index
-from sklearn.metrics import brier_score_loss
+from sklearn.metrics import brier_score_loss, roc_auc_score
 
 from src.models.backtrack import ReverseLagrangianBacktracker
 from src.models.convoy_gnn import (
@@ -23,10 +24,7 @@ from src.models.convoy_gnn import (
     train_convoy_gnn,
 )
 from src.models.forward_drift import EnvironmentalConditions
-from src.models.foundering import (
-    DynamicFounderingModel,
-    SyntheticCohortGenerator,
-)
+from src.models.foundering import DynamicFounderingModel
 from src.profiles.presets import (
     ARCHETYPE_2_MAST_FORE_AFT,
     ARCHETYPE_2_MAST_SQUARE,
@@ -35,7 +33,6 @@ from src.profiles.presets import (
     SPANISH_GALLEON_1620,
 )
 from src.profiles.vessel_class import VesselProfile
-from src.utils.metrics import compute_containment_status, compute_search_area_reduction
 
 logger = logging.getLogger(__name__)
 
@@ -87,54 +84,30 @@ class RetrainingMetrics:
         }
 
 
-def _derive_physical_sea_state(
+def _derive_pre_loss_sea_state(
     item: Dict[str, Any],
-    profile: VesselProfile,
 ) -> tuple[float, float, float, float, bool]:
-    """Derive deterministic storm forcing (wind, Hs, Tp, steepness) from real NOAA IBTrACS features.
+    """Derive strictly pre-loss sea state (wind, Hs, Tp, steepness) from NOAA IBTrACS climatology.
 
-    Priority:
-      1. Real same-year NOAA IBTrACS `loss_year_max_wind_ms` (<= 250 km)
-      2. Real site climatology `ibtracs_site_mean_storm_wind_ms` (<= 150 km)
-      3. Deterministic cause-of-loss / exposure maritime climatology baseline (zero random uniform fabrication)
-    Returns (wind_ms, hs_m, tp_s, wave_steepness, used_real_noaa).
+    Excludes post-loss ``cause_of_loss`` wind multipliers and ``taphonomic_exposure`` wave
+    attenuation so no post-casualty harbor/outcome information leaks into foundering covariates:
+      1. Real same-year NOAA IBTrACS ``loss_year_max_wind_ms`` when an active cyclone passed <= 250 km.
+      2. Regional IBTrACS storm-exposure climatology ``ibtracs_annual_storm_rate`` otherwise.
     """
-    cause = str(item.get("cause_of_loss") or "").lower()
-    exposure = str(item.get("taphonomic_exposure") or "exposed_high_energy").lower()
-
     ly_wind = item.get("loss_year_max_wind_ms")
-    site_wind = item.get("ibtracs_site_mean_storm_wind_ms")
-    used_real = False
+    ann_rate_raw = item.get("ibtracs_annual_storm_rate")
+    has_ann_rate = ann_rate_raw is not None and not pd.isna(ann_rate_raw)
+    ann_rate = float(ann_rate_raw) if has_ann_rate else 0.45
 
     if ly_wind is not None and not pd.isna(ly_wind) and float(ly_wind) > 5.0:
         wind = float(ly_wind)
         used_real = True
-    elif site_wind is not None and not pd.isna(site_wind) and float(site_wind) > 5.0:
-        wind = float(site_wind)
-        # Scale slightly up for documented hurricane/storm losses at that site
-        if cause == "hurricane":
-            wind = min(65.0, wind * 1.35)
-        elif cause == "storm_gale":
-            wind = min(45.0, wind * 1.15)
-        used_real = True
     else:
-        # Deterministic maritime wind baseline keyed strictly on documented cause & topographic exposure
-        if cause == "hurricane":
-            wind = 42.0
-        elif cause == "storm_gale":
-            wind = 26.0
-        elif exposure == "sheltered_topographic":
-            wind = 15.0
-        elif exposure == "sheltered_deep":
-            wind = 22.0
-        else:
-            wind = 19.0
+        wind = 13.5 + 4.5 * min(1.5, max(0.0, ann_rate))
+        used_real = has_ann_rate
 
-    # Young (1988) fetch-limited sea state scaling (reduced fetch inside sheltered bays/roadsteads).
-    # T_p ~ 4.4 * H_s^0.42 so wave steepness increases physically with storm wind (never inverting).
-    fetch_factor = 0.55 if exposure == "sheltered_topographic" else 1.0
-    hs = max(0.8, min(14.0, 0.20 * wind * fetch_factor))
-    tp = max(3.8, min(15.0, 4.4 * (hs ** 0.42) * (0.90 + 0.10 * fetch_factor)))
+    hs = max(0.8, min(14.0, 0.21 * wind))
+    tp = max(3.8, min(15.0, 4.4 * (hs ** 0.42)))
     wave_steepness = (2.0 * math.pi * hs) / (9.80665 * (tp**2))
     return wind, hs, tp, wave_steepness, used_real
 
@@ -144,8 +117,12 @@ def extract_features_from_corpus(
     geojson_path: str = "data/processed/clean_shipwrecks.geojson",
     rng_seed: int = 42,
 ) -> pd.DataFrame:
-    """Convert cleaned & NOAA-enriched shipwreck records into leak-free survival/backtracking features."""
-    rng = np.random.default_rng(rng_seed)
+    """Convert cleaned & NOAA-enriched shipwreck records into strictly pre-loss empirical hazard features.
+
+    Intentional ``scuttled`` disposals and naval ``combat`` sinkings are excluded so the storm
+    foundering model learns purely from natural/navigational maritime casualties.
+    """
+    _ = rng_seed
     records: List[Dict[str, Any]] = []
 
     if os.path.exists(jsonl_path):
@@ -165,12 +142,34 @@ def extract_features_from_corpus(
         raise FileNotFoundError(f"Neither {jsonl_path} nor {geojson_path} exists.")
 
     for item in raw_records:
-        title = item.get("title") or item.get("vessel_name") or "Unknown"
-        arch = item.get("macro_archetype") or "3_mast_square"
-        profile = map_archetype_to_profile(arch)
-        tonnage = float(item["tonnage"]) if item.get("tonnage") not in (None, "") else 450.0
+        cause = str(item.get("cause_of_loss") or "").strip().lower()
+        if cause in ("scuttled", "combat"):
+            continue
 
-        # Real depth precedence: effective_depth_m (archival/ETOPO1) -> water_depth_m -> coastal fallback
+        title = item.get("title") or item.get("vessel_name") or "Unknown"
+        arch = str(item.get("macro_archetype") or "3_mast_square")
+        era = str(item.get("era") or "age_of_sail").strip().lower()
+        # Fine subtype pooled toward macro_archetype via BayesianPartialPooler (C4.4)
+        subtype = f"{era}:{arch}"
+        profile = map_archetype_to_profile(arch)
+
+        yr_raw = item.get("loss_year")
+        loss_year = (
+            int(yr_raw)
+            if yr_raw not in (None, "") and not pd.isna(yr_raw)
+            else (1940 if arch == "modern_unmasted" else 1820)
+        )
+
+        ton_raw = item.get("tonnage")
+        if ton_raw not in (None, "") and not pd.isna(ton_raw):
+            tonnage = max(10.0, float(ton_raw))
+        else:
+            tonnage = (
+                4500.0
+                if (arch == "modern_unmasted" and loss_year >= 1920)
+                else (1600.0 if arch == "modern_unmasted" else profile.displacement_tonnes)
+            )
+
         raw_depth = item.get("effective_depth_m")
         if raw_depth is None or pd.isna(raw_depth):
             raw_depth = item.get("water_depth_m")
@@ -181,25 +180,21 @@ def extract_features_from_corpus(
         lat = item.get("wreck_lat") if item.get("wreck_lat") is not None else item.get("lat")
         lon = item.get("wreck_lon") if item.get("wreck_lon") is not None else item.get("lon")
 
-        wind, hs, tp, wave_steepness, used_real_noaa = _derive_physical_sea_state(item, profile)
+        wind, hs, tp, wave_steepness, used_real_noaa = _derive_pre_loss_sea_state(item)
 
-        # Freeboard from naval profile scaled by displacement tonnage (volumetric scaling)
-        scale_f = max(0.65, min(1.5, (tonnage / 500.0) ** (1.0 / 3.0)))
-        freeboard = max(0.6, profile.freeboard_meters * (scale_f ** 0.4))
+        # Freeboard scaled continuously from naval displacement tonnage
+        scale_f = max(0.50, min(2.0, (tonnage / 500.0) ** (1.0 / 3.0)))
+        freeboard = max(0.6, 2.6 * (scale_f ** 0.65))
 
-        # Leakage-free storm stress proxy (strictly independent of target duration_hours / event)
-        cumulative_stress = hs * 2.5 + wave_steepness * 300.0 + wind * 0.8
-
-        # Physical Cox hazard time-to-event proxy conditioned strictly on physical covariates (never event_observed)
-        log_risk = (
-            0.35 * (hs - 5.0)
-            + 18.0 * (wave_steepness - 0.04)
-            + 0.04 * (wind - 18.0)
-            - 0.30 * (freeboard - 2.5)
-        )
-        hazard_rate = 0.04 * math.exp(float(np.clip(log_risk, -3.5, 3.5)))
-        raw_duration = float(rng.exponential(scale=1.0 / max(1e-4, hazard_rate)))
-        duration = float(np.clip(raw_duration, 0.5, 48.0))
+        # Unified cumulative hull stress matching ForwardDriftSimulator's hourly integration over 6 h (C4.3)
+        era_fatigue_mult = 0.70 if loss_year >= 1950 else (0.90 if loss_year >= 1900 else 1.15)
+        stress_rate = (
+            (wind / 15.0) ** 1.5
+            + (hs / 3.0) ** 2.0
+            + (wave_steepness * 50.0)
+        ) * (profile.structural_fatigue_rate * era_fatigue_mult)
+        cumulative_stress = min(100.0, stress_rate * 6.0)
+        duration = 12.0
 
         coord_source = item.get("coord_source") or ("unknown" if lat is not None and lon is not None else "missing")
         has_precise_coords = bool(
@@ -211,7 +206,7 @@ def extract_features_from_corpus(
 
         records.append({
             "vessel_name": title,
-            "vessel_subtype": arch,
+            "vessel_subtype": subtype,
             "macro_archetype": arch,
             "partition": partition,
             "duration_hours": round(duration, 2),
@@ -238,7 +233,7 @@ def run_backtrack_for_training_wrecks(
     train_df: pd.DataFrame,
     max_cases: int = 15,
 ) -> List[Dict[str, Any]]:
-    """Execute Lagrangian backtracker on training wrecks with valid coordinates to compute SPS coordinates."""
+    """Execute Lagrangian backtracker on training wrecks with valid coordinates to compute SPS diagnostics."""
     backtrack_results = []
     spatial_cases = train_df[train_df["lat"].notna() & train_df["lon"].notna()]
     if "has_precise_wreck_coords" in spatial_cases.columns:
@@ -268,10 +263,10 @@ def run_backtrack_for_training_wrecks(
 
         try:
             res = backtracker.run(
-                seafloor_lat=row["lat"],
-                seafloor_lon=row["lon"],
-                seafloor_depth_m=row["water_depth_m"],
-                total_hours=min(8.0, row["duration_hours"]),
+                seafloor_lat=float(row["lat"]),
+                seafloor_lon=float(row["lon"]),
+                seafloor_depth_m=max(2.0, float(row["water_depth_m"])),
+                total_hours=min(8.0, float(row["duration_hours"])),
                 env=env,
             )
             sps_lat, sps_lon = res.mean_sps_coords
@@ -295,7 +290,7 @@ def retrain_models(
     gnn_out: str = "data/processed/convoy_gnn.pt",
     metrics_out: str = "data/processed/retraining_metrics.json",
 ) -> RetrainingMetrics:
-    """Execute complete retraining and out-of-sample evaluation on cleaned NOAA-enriched wrecks."""
+    """Execute complete leak-free retraining and out-of-sample evaluation on NOAA-enriched wrecks."""
     logger.info(f"Loading corpus from {jsonl_path} and {catalog_path}")
     df = extract_features_from_corpus(jsonl_path=jsonl_path, geojson_path=catalog_path)
     real_env_pct = float(df["used_real_noaa_env"].mean() * 100.0) if "used_real_noaa_env" in df.columns else 0.0
@@ -303,42 +298,24 @@ def retrain_models(
     test_df = df[df["partition"] == "test"].copy().reset_index(drop=True)
 
     if test_df.empty:
-        # Fallback if partition was not populated: 75/25 split
         n_train = int(len(df) * 0.75)
         train_df = df.iloc[:n_train].copy().reset_index(drop=True)
         test_df = df.iloc[n_train:].copy().reset_index(drop=True)
 
     logger.info(f"Cohort partitioned: {len(train_df)} train, {len(test_df)} test ({real_env_pct:.1f}% real NOAA forcing).")
 
-    # 1. Run discrete Lagrangian backtracker on representative training wrecks & sample real ETOPO1 depth at SPS
-    logger.info("Executing Lagrangian backtracker on training wrecks...")
+    # 1. Compute SPS diagnostic backtracks on representative training wrecks (without mutating pre-loss features)
     backtrack_results = run_backtrack_for_training_wrecks(train_df, max_cases=15)
-    from src.models.bidirectional_search import get_cached_etopo_grid
+    logger.info(f"Computed SPS backtracker diagnostics for {len(backtrack_results)} training casualties.")
 
-    etopo_grid = get_cached_etopo_grid()
-    if etopo_grid is not None and backtrack_results:
-        sps_depth_map = {
-            r["vessel_name"]: max(1.0, float(etopo_grid.sample_depth_bilinear(r["sps_lat"], r["sps_lon"])))
-            for r in backtrack_results
-        }
-        train_df["water_depth_m"] = train_df.apply(
-            lambda row: sps_depth_map.get(row["vessel_name"], row["water_depth_m"]),
-            axis=1,
-        )
-    logger.info(f"Computed SPS backtracker coordinates for {len(backtrack_results)} training casualties.")
-
-    # 2. Retrain DynamicFounderingModel
-    # Augment with baseline synthetic cohort to ensure full regularized domain coverage
-    synth_df = SyntheticCohortGenerator.generate_cohort(num_cases=60, rng_seed=42)
-    augmented_train_df = pd.concat([train_df, synth_df], ignore_index=True)
-
-    logger.info("Fitting DynamicFounderingModel with Hierarchical Bayesian partial pooling...")
-    foundering_model = DynamicFounderingModel(shrinkage_kappa=3.0)
-    foundering_model.fit(augmented_train_df)
+    # 2. Retrain DynamicFounderingModel strictly on leak-free pre-loss features & observed binary outcomes
+    logger.info("Fitting DynamicFounderingModel (strictly pre-loss empirical outcomes + Bayesian partial pooling)...")
+    foundering_model = DynamicFounderingModel(shrinkage_kappa=5.0)
+    foundering_model.fit_empirical_outcomes(train_df, reference_horizon_hours=12.0)
     foundering_model.save(foundering_out)
     logger.info(f"Saved retrained foundering model to {foundering_out}")
 
-    # 3. Retrain ConvoyBreakdownGNN cleanly from scratch on real NOAA IBTrACS crossings
+    # 3. Retrain ConvoyBreakdownGNN on real NOAA IBTrACS crossings + training-partition corridor wreck density
     logger.info("Retraining ConvoyBreakdownGNN on real NOAA IBTrACS storm crossings...")
     evaluator = ConvoyCohesionEvaluator(
         geojson_path="data/networks/caribbean_convoy_routes.geojson",
@@ -349,11 +326,10 @@ def retrain_models(
     gnn_val_loss = float(getattr(evaluator, "last_val_loss", final_gnn_loss))
     logger.info(f"Convoy GNN retrained. Train loss: {final_gnn_loss:.5f}, Val loss (post-2010 IBTrACS): {gnn_val_loss:.5f}")
 
-    # 4. Out-of-sample evaluation on unseen holdout test cohort
-    logger.info("Evaluating holdout test cohort...")
+    # 4. Out-of-sample evaluation on unseen holdout test cohort (observed binary outcomes)
     test_hazards = []
     test_surv_probs = []
-    eval_horizon_hours = float(np.median(train_df["duration_hours"].values))
+    eval_horizon_hours = 12.0
 
     for _, row in test_df.iterrows():
         hazard = foundering_model.predict_instantaneous_hazard(
@@ -379,80 +355,75 @@ def retrain_models(
         )
         test_surv_probs.append(surv)
 
-    # Evaluate actual Search Area Reduction (SAR) by running backtracker ensembles on spatial holdout cases
-    sar_reductions = []
-    spatial_test = test_df[test_df["lat"].notna() & test_df["lon"].notna()]
-    if "has_precise_wreck_coords" in spatial_test.columns:
-        precise_test = spatial_test[spatial_test["has_precise_wreck_coords"].astype(bool)]
-        if not precise_test.empty:
-            spatial_test = precise_test
-    spatial_test = spatial_test.head(12)
-    for idx, row in spatial_test.iterrows():
-        profile = map_archetype_to_profile(row["macro_archetype"])
-        bt = ReverseLagrangianBacktracker(
-            profile=profile,
-            max_velocity_knots=6.0,
-            dt_seconds=600.0,
-            num_particles=25,
-            rng_seed=100 + int(idx),
-        )
-        env = EnvironmentalConditions(
-            u10_wind_m_s=float(row["wind_speed_mean_ms"] * 0.7),
-            v10_wind_m_s=float(row["wind_speed_mean_ms"] * 0.7),
-            u_ocean_current_m_s=0.25,
-            v_ocean_current_m_s=0.10,
-            wave_height_hs_m=float(row["hs_mean_m"]),
-            wave_period_tp_s=float(row["tp_mean_s"]),
-        )
-        try:
-            bt_res = bt.run(
-                seafloor_lat=float(row["lat"]),
-                seafloor_lon=float(row["lon"]),
-                seafloor_depth_m=max(5.0, float(row["water_depth_m"])),
-                total_hours=min(6.0, max(1.0, float(row["duration_hours"]))),
-                env=env,
-            )
-            origin_lats = [p.current_lat for p in bt_res.valid_particles]
-            origin_lons = [p.current_lon for p in bt_res.valid_particles]
-            if len(origin_lats) >= 3:
-                _, _, _, area_95_km2, _, _ = compute_containment_status(
-                    simulated_lats=origin_lats,
-                    simulated_lons=origin_lons,
-                    true_lat=float(np.mean(origin_lats)),
-                    true_lon=float(np.mean(origin_lons)),
-                )
-                _, sar_pct = compute_search_area_reduction(
-                    naive_uncertainty_radius_nmi=20.0,
-                    model_area_95_km2=area_95_km2,
-                )
-                sar_reductions.append(sar_pct)
-        except Exception as e:
-            logger.warning(f"Holdout SAR simulation skipped for {row['vessel_name']}: {e}")
+    # 5. Refresh climatological drift residual velocity corrector if NOAA GDP pairs exist
+    from src.models.drift_residual import (
+        DEFAULT_DRIFT_RESIDUAL_PATH,
+        DEFAULT_GDP_PAIRS_PATH,
+        train_and_save_drift_residual_corrector,
+    )
+    from src.modules.data_loaders import resolve_data_path
 
-    # Compute Harrell's C-index: concordance between risk score (hazard) and survival time
-    # Higher hazard should correlate with shorter duration for observed events
+    out_dir = os.path.dirname(os.path.abspath(foundering_out))
+    gdp_path = resolve_data_path(DEFAULT_GDP_PAIRS_PATH)
+    if gdp_path.exists():
+        resid_out = os.path.join(out_dir, os.path.basename(DEFAULT_DRIFT_RESIDUAL_PATH))
+        resid_model = train_and_save_drift_residual_corrector(gdp_csv=gdp_path, output_path=resid_out)
+        logger.info(
+            "Saved climatological drift residual corrector -> %s (holdout R2=%.4f)",
+            resid_out,
+            resid_model.metrics.get("holdout_corrected_r2", 0.0),
+        )
+
+    # 6. Train & persist paired-wreck InverseBacktrackModel (strictly withholding benchmark & blind holdout wrecks)
+    from src.models.inverse_backtracker import (
+        DEFAULT_INVERSE_MODEL_PATH,
+        DEFAULT_PAIRED_WRECKS_PATH,
+        train_and_save_inverse_backtracker,
+    )
+
+    paired_path = resolve_data_path(DEFAULT_PAIRED_WRECKS_PATH)
+    if paired_path.exists():
+        inv_out = os.path.join(out_dir, os.path.basename(DEFAULT_INVERSE_MODEL_PATH))
+        inv_model = train_and_save_inverse_backtracker(paired_json=paired_path, output_path=inv_out)
+        logger.info(
+            "Saved paired-wreck inverse backtracker -> %s (LOOCV mean err=%.2f km, withheld benchmarks=%d)",
+            inv_out,
+            inv_model.metrics.get("lkp_loocv_mean_err_km", 0.0),
+            inv_model.metrics.get("curated_benchmark_withheld_n", 0),
+        )
+
+    # 7. H2: Evaluate genuine out-of-sample Search Area Reduction (SAR) on held-out blind paired wrecks
+    # (comparing predicted 95% HPD contours against independent hydrographic resting coordinates, never self-mean).
+    from src.models.validation import HistoricalBenchmarkRunner
+
+    sar_reductions: List[float] = []
+    if paired_path.exists():
+        blind_runner = HistoricalBenchmarkRunner(
+            num_particles=28,
+            dt_seconds=600.0,
+            use_real_etopo=True,
+            use_real_ibtracs=True,
+            use_real_currents=True,
+            use_survival_model=True,
+            use_inverse_check=True,
+            enable_tides=True,
+            run_pinn_check=False,
+        )
+        blind_results = blind_runner.run_blind_paired_benchmark(paired_json=str(paired_path), rng_seed=42)
+        sar_reductions = [r.metrics.search_area_reduction_pct for r in blind_results.values()]
+
+    y_test_obs = test_df["event_observed"].to_numpy(dtype=int)
     try:
-        c_index = float(concordance_index(
-            test_df["duration_hours"].values,
-            -np.array(test_hazards),
-            test_df["event_observed"].values,
-        ))
+        if len(np.unique(y_test_obs)) == 2:
+            c_index = float(roc_auc_score(y_test_obs, np.asarray(test_hazards, dtype=np.float64)))
+        else:
+            c_index = 0.5
     except Exception as e:
-        logger.warning(f"Harrell C-index fallback due to: {e}")
+        logger.warning(f"Outcome concordance fallback due to: {e}")
         c_index = 0.5
 
-    # Fixed-horizon Brier score: survived past eval_horizon_hours (excluding earlier right-censored cases)
-    evaluable_mask = (test_df["duration_hours"] >= eval_horizon_hours) | (test_df["event_observed"] == 1)
-    if evaluable_mask.any():
-        survived_horizon = (
-            (test_df.loc[evaluable_mask, "duration_hours"] >= eval_horizon_hours).astype(int).values
-        )
-        brier = float(
-            brier_score_loss(survived_horizon, np.array(test_surv_probs)[evaluable_mask.values])
-        )
-    else:
-        brier = 0.25
-
+    p_event_pred = 1.0 - np.asarray(test_surv_probs, dtype=np.float64)
+    brier = float(brier_score_loss(y_test_obs, np.clip(p_event_pred, 0.0, 1.0)))
     mean_sar = float(np.mean(sar_reductions)) if sar_reductions else 0.0
 
     metrics = RetrainingMetrics(
@@ -470,58 +441,15 @@ def retrain_models(
         corpus_source=os.path.basename(jsonl_path),
     )
 
-    # Persist metrics JSON
     os.makedirs(os.path.dirname(os.path.abspath(metrics_out)), exist_ok=True)
     with open(metrics_out, "w", encoding="utf-8") as f:
         json.dump(metrics.to_dict(), f, indent=2)
-
-    # Also refresh climatological drift residual velocity corrector if NOAA GDP pairs exist
-    from src.models.drift_residual import (
-        DEFAULT_DRIFT_RESIDUAL_PATH,
-        DEFAULT_GDP_PAIRS_PATH,
-        train_and_save_drift_residual_corrector,
-    )
-    from src.modules.data_loaders import resolve_data_path
-
-    gdp_path = resolve_data_path(DEFAULT_GDP_PAIRS_PATH)
-    if gdp_path.exists():
-        resid_out = os.path.join(os.path.dirname(os.path.abspath(foundering_out)), os.path.basename(DEFAULT_DRIFT_RESIDUAL_PATH))
-        resid_model = train_and_save_drift_residual_corrector(gdp_csv=gdp_path, output_path=resid_out)
-        logger.info(
-            "Saved climatological drift residual corrector -> %s (holdout R2=%.4f)",
-            resid_out,
-            resid_model.metrics.get("holdout_corrected_r2", 0.0),
-        )
-
-    # Train & persist paired-wreck InverseBacktrackModel (universal windage/weight transfer)
-    from src.models.inverse_backtracker import (
-        DEFAULT_INVERSE_MODEL_PATH,
-        DEFAULT_PAIRED_WRECKS_PATH,
-        train_and_save_inverse_backtracker,
-    )
-
-    paired_path = resolve_data_path(DEFAULT_PAIRED_WRECKS_PATH)
-    if paired_path.exists():
-        inv_out = os.path.join(os.path.dirname(os.path.abspath(foundering_out)), os.path.basename(DEFAULT_INVERSE_MODEL_PATH))
-        inv_model = train_and_save_inverse_backtracker(paired_json=paired_path, output_path=inv_out)
-        logger.info(
-            "Saved paired-wreck InverseBacktrackModel -> %s (LOOCV=%.2f km, modern->historical=%.2f km)",
-            inv_out,
-            inv_model.metrics.get("lkp_loocv_mean_err_km", 0.0),
-            inv_model.metrics.get("modern_to_historical_err_km", 0.0),
-        )
-
-    logger.info("=== Supervised Retraining Evaluation Summary ===")
-    logger.info(f"Train / Test Split: {metrics.train_count} train / {metrics.test_count} test")
-    logger.info(f"Right-Censored Near-Misses: {metrics.censored_train_count} train / {metrics.censored_test_count} test")
-    logger.info(f"Harrell's C-index: {metrics.harrell_c_index:.4f}")
-    logger.info(f"Brier Score: {metrics.brier_score:.4f}")
-    logger.info(f"Mean SAR Area Reduction: {metrics.mean_sar_reduction_pct:.1f}%")
-    logger.info(f"Convoy GNN Final Loss: {metrics.gnn_final_loss:.5f}")
 
     return metrics
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    retrain_models()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+    res_metrics = retrain_models()
+    print("\n=== Retraining Evaluation Report ===")
+    print(json.dumps(res_metrics.to_dict(), indent=2))

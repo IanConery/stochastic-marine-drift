@@ -1,0 +1,54 @@
+case_id: ss_central_america_1857
+vessel_name: SS Central America
+year: 1857
+loss_date_iso: '1857-09-12 00:00'
+is_missing_target: false
+description: >-
+  280-ft sidewheel mail steamer lost in 1857 Hurricane carrying California
+  gold; deep-water descent benchmark.
+sources:
+  - Brig Marine & Bark Ellen rescue logs (Sept 12-13, 1857)
+  - Columbus-America Discovery Group Blake Plateau ROV site survey (2,200 m)
+vessel:
+  preset_name: steam_sidewheeler_1857
+lkp:
+  lat: 31.3800
+  lon: -77.2200
+  location_description: Blake Plateau Gulf Stream corridor off Georgia/Carolinas
+  anchor_type: lkp
+  credibility_tier: 1
+  provenance_type: brig_marine_rescue_log
+  spatial_std_nmi: 3.5
+  temporal_std_hours: 3.0
+  naive_radius_nmi: 25.0
+  drift_duration_hours: 6.5
+  initial_damage_fraction: 0.60
+environment:
+  u10_wind_m_s: 4.0
+  v10_wind_m_s: 6.0
+  u_ocean_current_m_s: 0.45
+  v_ocean_current_m_s: 0.55
+  wave_height_hs_m: 8.5
+  wave_period_tp_s: 10.5
+  water_depth_m: 2200.0
+  deep_current_u_m_s: 0.10
+  deep_current_v_m_s: 0.12
+  archival_storm:
+    storm_name: September_1857_Hurricane
+    year: 1857
+    eye_lat: 32.10
+    eye_lon: -77.80
+    v_max_m_s: 46.3
+    p_central_hpa: 960.0
+    r_max_km: 45.0
+downstream_evidence:
+  description: >-
+    Brig Marine & Norwegian bark Ellen rescued 153 survivors drifting NE in
+    Gulf Stream (Sept 12-13, 1857)
+  lat: 31.78
+  lon: -76.86
+  hours_after_sink: 6.0
+  uncertainty_m: 7500.0
+ground_truth:
+  lat: 31.5833
+  lon: -77.0500

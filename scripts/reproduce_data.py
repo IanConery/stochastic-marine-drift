@@ -8,9 +8,10 @@ Runs the full public data ingestion and processing pipeline in dependency order:
   4. Multi-source shipwreck catalog merge, NOAA enrichment, and monthly IBTrACS time series
   5. Optional: supervised survival/GNN retraining (--with-retrain) and notebook execution (--with-notebooks)
 
-Existing cached raw files are reused unless --force is specified. If a cleaned local
-Wikipedia corpus (data/processed/cleaned_shipwrecks.jsonl) is present, it is included
-automatically alongside the four public registries.
+Existing cached raw files are reused unless --force is specified. If the raw LLM-extracted
+Wikipedia corpus (data/processed/cleaned_shipwrecks.jsonl, 787 records) is present,
+merge_multi_source_wrecks.py deduplicates and enriches it into data/processed/clean_shipwrecks.jsonl
+and data/processed/clean_shipwrecks.csv (783 records) alongside the four public registries.
 """
 
 import argparse
@@ -26,6 +27,8 @@ ENV_FILES = (
     Path("data/raw/environmental/caribbean_etopo2022_30s.nc"),
     Path("data/raw/environmental/ibtracs.NA.list.v04r01.csv"),
     Path("data/raw/environmental/caribbean_currents_monthly.nc"),
+    Path("data/raw/environmental/caribbean_hycom_3d_currents.nc"),
+    Path("data/raw/environmental/caribbean_coastline_10m.geojson"),
 )
 EXTERNAL_FILES = (
     Path("data/raw/external/noaa_awois_caribbean.json"),
@@ -79,10 +82,10 @@ def build_pipeline_commands(
         [python_exe, "scripts/merge_multi_source_wrecks.py"],
     ))
 
-    # 5. Optional supervised retraining (requires cleaned Wikipedia vessel cohort)
+    # 5. Optional supervised retraining (requires enriched clean_shipwrecks.jsonl cohort)
     if with_retrain:
         commands.append((
-            "Retrain Cox survival model and Convoy GAT",
+            "Retrain foundering survival model and Convoy GAT",
             [python_exe, "-m", "src.models.retrain_pipeline"],
         ))
 
@@ -103,7 +106,7 @@ def build_pipeline_commands(
                 "notebook",
                 "--execute",
                 "--inplace",
-                "--ExecutePreprocessor.timeout=120",
+                "--ExecutePreprocessor.timeout=600",
                 "notebooks/01_shipwreck_catalog_eda.ipynb",
                 "notebooks/02_spatial_corridors_and_regimes.ipynb",
                 "notebooks/03_cyclone_climatology_forecasting.ipynb",
@@ -125,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--with-retrain",
         action="store_true",
-        help="Also retrain Cox survival and Convoy GNN models (requires clean_shipwrecks.jsonl).",
+        help="Also retrain foundering survival and Convoy GNN models (requires clean_shipwrecks.jsonl).",
     )
     parser.add_argument(
         "--with-notebooks",

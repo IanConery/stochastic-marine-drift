@@ -41,11 +41,11 @@ To avoid $N=1$ sample sparsity across obscure archival designations (*nao*, *urc
 
 | Macro-Archetype | Typical Historical Designations | Draft Range | Downwind Leeway ($a_{dw}$) | Crosswind Divergence ($\theta_{cw}$) | Typical Ballast Ratio |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `1_MAST_FORE_AFT` | Bermuda Sloop, Cutter, Jamaican Sloop | $1.5\text{–}2.8\text{ m}$ | $0.020$ ($2.0\%$) | $26.0^\circ$ | $0.20$ |
-| `2_MAST_FORE_AFT` | Schooner, Ketch, Bilander | $2.5\text{–}3.8\text{ m}$ | $0.025$ ($2.5\%$) | $20.0^\circ$ | $0.25$ |
-| `2_MAST_SQUARE` | Brig, Snow, Brigantine | $3.0\text{–}4.2\text{ m}$ | $0.032$ ($3.2\%$) | $6.0^\circ$ | $0.28$ |
-| `3_MAST_SQUARE` | Spanish Galleon, Frigate, Nao, Fluyt | $4.5\text{–}7.0\text{ m}$ | $0.040$ ($4.0\%$) | $2.0^\circ$ | $0.33$ |
-| `MODERN_UNMASTED` | Container Ship, Bulk Carrier, Tanker | $8.0\text{–}14.0\text{ m}$ | $0.018$ ($1.8\%$) | $10.0^\circ$ | $0.15$ |
+| `1_MAST_FORE_AFT` | Bermuda Sloop, Cutter, Jamaican Sloop | $1.5\text{–}2.8\text{ m}$ | $0.036$ ($3.6\%$) | $26.0^\circ$ | $0.20$ |
+| `2_MAST_FORE_AFT` | Schooner, Ketch, Bilander | $2.5\text{–}3.8\text{ m}$ | $0.034$ ($3.4\%$) | $20.0^\circ$ | $0.25$ |
+| `2_MAST_SQUARE` | Brig, Snow, Brigantine | $3.0\text{–}4.2\text{ m}$ | $0.036$ ($3.6\%$) | $6.0^\circ$ | $0.28$ |
+| `3_MAST_SQUARE` | Spanish Galleon, Frigate, Nao, Fluyt | $4.5\text{–}7.0\text{ m}$ | $0.039$ ($3.9\%$) | $2.0^\circ$ | $0.33$ |
+| `MODERN_UNMASTED` | Container Ship, Bulk Carrier, Tanker | $8.0\text{–}14.0\text{ m}$ | $0.036$ ($3.6\%$) | $10.0^\circ$ | $0.15$ |
 
 ---
 

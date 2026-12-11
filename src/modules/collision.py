@@ -145,9 +145,14 @@ def evaluate_grounding_condition(
     if vessel_draft_m <= 0:
         raise ValueError(f"vessel_draft_m must be strictly positive, got {vessel_draft_m}")
 
-    # Effective depth under wave trough plunge
-    wave_trough_plunge = 0.5 * max(0.0, wave_height_m)
-    effective_depth_m = water_depth_m + tide_height_m - wave_trough_plunge
+    # Effective depth under depth-limited wave trough plunge (Miche / McCowan breaking cap Hs <= 0.78 * d)
+    still_water_depth = water_depth_m + tide_height_m
+    if still_water_depth > 0.0:
+        hs_effective = min(max(0.0, wave_height_m), 0.78 * still_water_depth)
+    else:
+        hs_effective = 0.0
+    wave_trough_plunge = 0.5 * hs_effective
+    effective_depth_m = still_water_depth - wave_trough_plunge
 
     if effective_depth_m > vessel_draft_m:
         return False, effective_depth_m, "none"

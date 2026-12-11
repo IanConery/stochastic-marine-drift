@@ -17,8 +17,8 @@ ARCHETYPE_1_MAST_FORE_AFT = VesselProfile(
     rig_type=RigType.FORE_AND_AFT,
     macro_archetype=MacroArchetype.ONE_MAST_FORE_AFT,
     draft_meters=2.2,
-    freeboard_meters=1.4,
-    downwind_leeway_slope=0.020,
+    freeboard_meters=1.3,
+    downwind_leeway_slope=0.024,
     downwind_leeway_offset=0.02,
     crosswind_divergence_deg=26.0,
     crosswind_leeway_slope=0.012,
@@ -31,8 +31,8 @@ ARCHETYPE_1_MAST_FORE_AFT = VesselProfile(
     length_m=18.0,
     beam_m=5.5,
     displacement_tonnes=60.0,
-    superstructure_or_rig_height_m=13.0,
-    rig_solidity=0.12,
+    superstructure_or_rig_height_m=12.0,
+    rig_solidity=0.06,
 )
 
 ARCHETYPE_2_MAST_FORE_AFT = VesselProfile(
@@ -43,8 +43,8 @@ ARCHETYPE_2_MAST_FORE_AFT = VesselProfile(
     rig_type=RigType.FORE_AND_AFT,
     macro_archetype=MacroArchetype.TWO_MAST_FORE_AFT,
     draft_meters=3.2,
-    freeboard_meters=2.0,
-    downwind_leeway_slope=0.025,
+    freeboard_meters=1.9,
+    downwind_leeway_slope=0.028,
     downwind_leeway_offset=0.03,
     crosswind_divergence_deg=20.0,
     crosswind_leeway_slope=0.009,
@@ -57,8 +57,8 @@ ARCHETYPE_2_MAST_FORE_AFT = VesselProfile(
     length_m=26.0,
     beam_m=7.0,
     displacement_tonnes=140.0,
-    superstructure_or_rig_height_m=18.0,
-    rig_solidity=0.14,
+    superstructure_or_rig_height_m=16.0,
+    rig_solidity=0.09,
 )
 
 ARCHETYPE_2_MAST_SQUARE = VesselProfile(
@@ -69,8 +69,8 @@ ARCHETYPE_2_MAST_SQUARE = VesselProfile(
     rig_type=RigType.SQUARE,
     macro_archetype=MacroArchetype.TWO_MAST_SQUARE,
     draft_meters=3.6,
-    freeboard_meters=2.4,
-    downwind_leeway_slope=0.032,
+    freeboard_meters=2.3,
+    downwind_leeway_slope=0.035,
     downwind_leeway_offset=0.03,
     crosswind_divergence_deg=6.0,
     crosswind_leeway_slope=0.004,
@@ -83,8 +83,8 @@ ARCHETYPE_2_MAST_SQUARE = VesselProfile(
     length_m=30.0,
     beam_m=8.2,
     displacement_tonnes=220.0,
-    superstructure_or_rig_height_m=22.0,
-    rig_solidity=0.20,
+    superstructure_or_rig_height_m=21.0,
+    rig_solidity=0.16,
 )
 
 ARCHETYPE_3_MAST_SQUARE = VesselProfile(
@@ -109,8 +109,8 @@ ARCHETYPE_3_MAST_SQUARE = VesselProfile(
     length_m=40.0,
     beam_m=11.0,
     displacement_tonnes=650.0,
-    superstructure_or_rig_height_m=28.0,
-    rig_solidity=0.26,
+    superstructure_or_rig_height_m=27.0,
+    rig_solidity=0.25,
 )
 
 ARCHETYPE_MODERN_UNMASTED = VesselProfile(
@@ -121,8 +121,8 @@ ARCHETYPE_MODERN_UNMASTED = VesselProfile(
     rig_type=RigType.UNMASTED_POWER,
     macro_archetype=MacroArchetype.MODERN_UNMASTED,
     draft_meters=11.5,
-    freeboard_meters=7.5,
-    downwind_leeway_slope=0.018,
+    freeboard_meters=6.5,
+    downwind_leeway_slope=0.023,
     downwind_leeway_offset=0.0,
     crosswind_divergence_deg=10.0,
     crosswind_leeway_slope=0.005,
@@ -135,8 +135,8 @@ ARCHETYPE_MODERN_UNMASTED = VesselProfile(
     length_m=210.0,
     beam_m=30.0,
     displacement_tonnes=35000.0,
-    superstructure_or_rig_height_m=14.0,
-    rig_solidity=0.55,
+    superstructure_or_rig_height_m=12.0,
+    rig_solidity=0.25,
 )
 
 # -------------------------------------------------------------------------
@@ -166,7 +166,7 @@ SPANISH_GALLEON_1620 = VesselProfile(
     beam_m=10.5,
     displacement_tonnes=550.0,
     superstructure_or_rig_height_m=26.0,
-    rig_solidity=0.30,
+    rig_solidity=0.28,
 )
 
 BERMUDA_SLOOP_1710 = VesselProfile(
@@ -177,8 +177,8 @@ BERMUDA_SLOOP_1710 = VesselProfile(
     rig_type=RigType.FORE_AND_AFT,
     macro_archetype=MacroArchetype.ONE_MAST_FORE_AFT,
     draft_meters=2.6,
-    freeboard_meters=1.5,
-    downwind_leeway_slope=0.022,
+    freeboard_meters=1.4,
+    downwind_leeway_slope=0.025,
     downwind_leeway_offset=0.02,
     crosswind_divergence_deg=28.0,
     crosswind_leeway_slope=0.012,
@@ -191,8 +191,8 @@ BERMUDA_SLOOP_1710 = VesselProfile(
     length_m=20.0,
     beam_m=6.0,
     displacement_tonnes=85.0,
-    superstructure_or_rig_height_m=15.0,
-    rig_solidity=0.12,
+    superstructure_or_rig_height_m=14.0,
+    rig_solidity=0.06,
 )
 
 DUTCH_FLUYT_1680 = VesselProfile(
@@ -204,7 +204,7 @@ DUTCH_FLUYT_1680 = VesselProfile(
     macro_archetype=MacroArchetype.THREE_MAST_SQUARE,
     draft_meters=3.8,
     freeboard_meters=2.8,
-    downwind_leeway_slope=0.038,
+    downwind_leeway_slope=0.039,
     downwind_leeway_offset=0.04,
     crosswind_divergence_deg=5.0,
     crosswind_leeway_slope=0.003,
@@ -217,8 +217,8 @@ DUTCH_FLUYT_1680 = VesselProfile(
     length_m=35.0,
     beam_m=8.5,
     displacement_tonnes=380.0,
-    superstructure_or_rig_height_m=24.0,
-    rig_solidity=0.24,
+    superstructure_or_rig_height_m=22.0,
+    rig_solidity=0.20,
 )
 
 HISTORICAL_FRIGATE_1750 = VesselProfile(
@@ -230,7 +230,7 @@ HISTORICAL_FRIGATE_1750 = VesselProfile(
     macro_archetype=MacroArchetype.THREE_MAST_SQUARE,
     draft_meters=5.2,
     freeboard_meters=2.6,
-    downwind_leeway_slope=0.032,
+    downwind_leeway_slope=0.035,
     downwind_leeway_offset=0.03,
     crosswind_divergence_deg=8.0,
     crosswind_leeway_slope=0.005,
@@ -244,7 +244,7 @@ HISTORICAL_FRIGATE_1750 = VesselProfile(
     beam_m=11.0,
     displacement_tonnes=800.0,
     superstructure_or_rig_height_m=28.0,
-    rig_solidity=0.22,
+    rig_solidity=0.20,
 )
 
 MODERN_CONTAINER_2015 = VesselProfile(
@@ -256,7 +256,7 @@ MODERN_CONTAINER_2015 = VesselProfile(
     macro_archetype=MacroArchetype.MODERN_UNMASTED,
     draft_meters=12.0,
     freeboard_meters=8.0,
-    downwind_leeway_slope=0.018,
+    downwind_leeway_slope=0.026,
     downwind_leeway_offset=0.0,
     crosswind_divergence_deg=12.0,
     crosswind_leeway_slope=0.006,
@@ -270,7 +270,7 @@ MODERN_CONTAINER_2015 = VesselProfile(
     beam_m=32.0,
     displacement_tonnes=45000.0,
     superstructure_or_rig_height_m=16.0,
-    rig_solidity=0.60,
+    rig_solidity=0.28,
 )
 
 PRESETS: Dict[str, VesselProfile] = {
@@ -425,7 +425,8 @@ def profile_from_physical_dimensions(
     20th-century steel ships and 16th-19th century sailing vessels.
     """
     a_above = length_m * (freeboard_m + superstructure_or_rig_height_m * rig_solidity)
-    a_below = max(1.0, length_m * draft_m * 0.80)
+    lateral_block = 0.92 if is_modern else 0.78
+    a_below = max(1.0, length_m * draft_m * lateral_block)
     windage_ratio = math.sqrt(a_above / a_below)
     dwl_slope = round(min(0.085, max(0.010, k_windage * windage_ratio)), 4)
 
@@ -474,3 +475,67 @@ def profile_from_physical_dimensions(
         superstructure_or_rig_height_m=superstructure_or_rig_height_m,
         rig_solidity=rig_solidity,
     )
+
+
+# -------------------------------------------------------------------------
+# Historical Steamer / Collier / Debris Profiles
+# -------------------------------------------------------------------------
+
+STEAM_SIDEWHEELER_1857 = profile_from_masts_and_rig(
+    mast_count=2,
+    rig_type=RigType.SQUARE,
+    is_modern=False,
+    tonnage=2283.0,
+    class_name="steam_sidewheeler_1857",
+)
+
+IRON_MAIL_STEAMER_1867 = profile_from_masts_and_rig(
+    mast_count=0,
+    rig_type=RigType.UNMASTED_POWER,
+    is_modern=True,
+    tonnage=2738.0,
+    class_name="iron_mail_steamer_1867",
+)
+
+SPANISH_PASSENGER_STEAMER_1919 = profile_from_masts_and_rig(
+    mast_count=0,
+    rig_type=RigType.UNMASTED_POWER,
+    is_modern=True,
+    tonnage=5099.0,
+    class_name="passenger_steamer_1919",
+)
+
+USN_COLLIER_1918 = profile_from_masts_and_rig(
+    mast_count=0,
+    rig_type=RigType.UNMASTED_POWER,
+    is_modern=True,
+    tonnage=19360.0,
+    class_name="proteus_class_collier_1918",
+)
+
+T2_SULPHUR_TANKER_1963 = profile_from_masts_and_rig(
+    mast_count=0,
+    rig_type=RigType.UNMASTED_POWER,
+    is_modern=True,
+    tonnage=16300.0,
+    class_name="t2_molten_sulphur_tanker_1963",
+)
+
+FLOATING_DEBRIS_PROFILE = profile_from_masts_and_rig(
+    mast_count=1,
+    rig_type=RigType.FORE_AND_AFT,
+    is_modern=False,
+    tonnage=15.0,
+    class_name="surface_debris_lifeboat",
+)
+
+PRESETS.update(
+    {
+        "steam_sidewheeler_1857": STEAM_SIDEWHEELER_1857,
+        "iron_mail_steamer_1867": IRON_MAIL_STEAMER_1867,
+        "passenger_steamer_1919": SPANISH_PASSENGER_STEAMER_1919,
+        "usn_collier_1918": USN_COLLIER_1918,
+        "t2_sulphur_tanker_1963": T2_SULPHUR_TANKER_1963,
+        "floating_debris": FLOATING_DEBRIS_PROFILE,
+    }
+)

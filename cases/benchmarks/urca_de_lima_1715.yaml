@@ -1,0 +1,65 @@
+case_id: urca_de_lima_1715
+vessel_name: Urca de Lima (1715 Fleet)
+year: 1715
+loss_date_iso: '1715-07-31'
+is_missing_target: false
+description: >-
+  1715 Spanish Plate Fleet storeship driven ashore across outer reef bar near
+  Fort Pierce, FL.
+sources:
+  - Archivo General de Indias 1715 Flota salvage dispatches
+  - Florida Underwater Archaeological Preserve (Urca de Lima) survey
+vessel:
+  preset_name: spanish_galleon
+  length_m: 34.0
+  beam_m: 10.5
+  draft_m: 4.8
+  freeboard_m: 3.5
+  displacement_tonnes: 550.0
+  superstructure_or_rig_height_m: 26.0
+  rig_solidity: 0.28
+  hull_material: wood
+  is_modern: false
+  mast_count: 3
+  rig_type: square
+lkp:
+  lat: 27.5200
+  lon: -80.1100
+  location_description: Offshore Fort Pierce barrier reef in northern Florida Straits
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: spanish_salvage_camp_dispatch
+  spatial_std_nmi: 3.0
+  temporal_std_hours: 3.0
+  naive_radius_nmi: 20.0
+  drift_duration_hours: 5.5
+  initial_damage_fraction: 0.0
+environment:
+  u10_wind_m_s: -8.0
+  v10_wind_m_s: -2.0
+  u_ocean_current_m_s: -0.10
+  v_ocean_current_m_s: 0.35
+  wave_height_hs_m: 7.0
+  wave_period_tp_s: 10.5
+  water_depth_m: 4.0
+  deep_current_u_m_s: 0.08
+  deep_current_v_m_s: -0.04
+  archival_storm:
+    storm_name: July_1715_Plate_Fleet_Hurricane
+    year: 1715
+    eye_lat: 27.10
+    eye_lon: -80.15
+    v_max_m_s: 54.0
+    p_central_hpa: 940.0
+    r_max_km: 40.0
+downstream_evidence:
+  description: >-
+    Survivors & salvaged bullion camp established on barrier beach directly
+    ashore at Fort Pierce
+  lat: 27.49
+  lon: -80.31
+  hours_after_sink: 1.5
+  uncertainty_m: 2500.0
+ground_truth:
+  lat: 27.4933
+  lon: -80.2967

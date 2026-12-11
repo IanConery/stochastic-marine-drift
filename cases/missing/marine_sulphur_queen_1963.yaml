@@ -50,5 +50,5 @@ downstream_evidence:
     12-15 nmi SW of Key West (Feb 20, 1963)
   lat: 24.35
   lon: -81.95
-  hours_after_sink: 22.0
+  hours_after_sink: 32.0
   uncertainty_m: 10000.0

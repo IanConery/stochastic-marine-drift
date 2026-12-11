@@ -120,7 +120,8 @@ class VesselProfile:
     @property
     def below_water_lateral_area_m2(self) -> float:
         """Submerged lateral keel/hull hydrodynamic resistance area in m^2."""
-        return self.length_m * self.draft_meters * 0.80
+        lateral_block = 0.92 if self.is_modern else 0.78
+        return self.length_m * self.draft_meters * lateral_block
 
     @property
     def windage_ratio(self) -> float:

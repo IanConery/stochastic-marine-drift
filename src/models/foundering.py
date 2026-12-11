@@ -8,6 +8,8 @@ import joblib
 from lifelines import CoxPHFitter
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
 
 from src.profiles.vessel_class import MacroArchetype
 
@@ -89,6 +91,35 @@ class BayesianPartialPooler:
             shrunken_multiplier = omega * unpooled_ratio + (1.0 - omega) * arch_prior
 
             self.subtype_multipliers[s_name] = max(0.1, min(10.0, shrunken_multiplier))
+            self.subtype_counts[s_name] = n_j
+            self.subtype_to_archetype[s_name] = a_name
+
+    def fit_empirical_rates(self, df: pd.DataFrame) -> None:
+        """Estimate archetype priors and shrunken subtype multipliers strictly from observed binary outcomes."""
+        global_rate = max(1e-4, float(df["event_observed"].mean()))
+
+        grouped_archetype = df.groupby("macro_archetype").agg(
+            total_events=("event_observed", "sum"),
+            count=("event_observed", "count"),
+        )
+        for arch, row in grouped_archetype.iterrows():
+            arch_rate = float((row["total_events"] + 0.5) / (row["count"] + 1.0))
+            self.archetype_priors[str(arch)] = max(0.2, min(5.0, arch_rate / global_rate))
+
+        grouped_subtype = df.groupby(["vessel_subtype", "macro_archetype"]).agg(
+            total_events=("event_observed", "sum"),
+            count=("event_observed", "count"),
+        )
+        for (subtype, arch), row in grouped_subtype.iterrows():
+            s_name = str(subtype)
+            a_name = str(arch)
+            n_j = int(row["count"])
+            unpooled_rate = float((row["total_events"] + 0.5) / (n_j + 1.0))
+            unpooled_ratio = unpooled_rate / global_rate
+            arch_prior = self.archetype_priors.get(a_name, 1.0)
+            omega = n_j / (n_j + self.shrinkage_kappa)
+            shrunken = omega * unpooled_ratio + (1.0 - omega) * arch_prior
+            self.subtype_multipliers[s_name] = max(0.1, min(10.0, shrunken))
             self.subtype_counts[s_name] = n_j
             self.subtype_to_archetype[s_name] = a_name
 
@@ -232,13 +263,22 @@ class SyntheticCohortGenerator:
 
 
 class DynamicFounderingModel:
-    """Supervised survival model coupling Cox Proportional Hazards with Bayesian partial pooling."""
+    """Supervised foundering hazard model with Hierarchical Bayesian partial pooling.
+
+    Supports two transparent estimation modes:
+      - ``empirical_outcomes``: Regularized logistic hazard fitted strictly on observed binary
+        casualty outcomes (lost vs. right-censored near-miss) without synthetic survival durations.
+      - ``coxph``: Cox Proportional Hazards regression for datasets with directly observed
+        time-to-foundering durations.
+    """
 
     def __init__(self, shrinkage_kappa: float = 3.0) -> None:
         """Initialize the dynamic foundering model."""
-        self.cph = CoxPHFitter(penalizer=0.01)
+        self.cph = CoxPHFitter(penalizer=0.1)
         self.partial_pooler = BayesianPartialPooler(shrinkage_kappa=shrinkage_kappa)
         self.is_fitted = False
+        self.model_mode: str = "coxph"
+        self.reference_horizon_hours: float = 12.0
         self.baseline_hazard_rate_per_hr = 0.02
         self.covariate_cols = [
             "hs_mean_m",
@@ -247,31 +287,102 @@ class DynamicFounderingModel:
             "freeboard_m",
             "cumulative_stress",
         ]
+        self._active_cols: List[str] = list(self.covariate_cols)
         self._coef_vec: Optional[np.ndarray] = None
         self._mean_vec: Optional[np.ndarray] = None
+        self._emp_scaler: Optional[StandardScaler] = None
+        self._emp_clf: Optional[LogisticRegression] = None
+        self._emp_base_logit: float = 0.0
+        self._emp_cols: List[str] = [
+            "sea_energy_idx",
+            "freeboard_m",
+            "cumulative_stress",
+        ]
 
     def _ensure_fast_params(self) -> Tuple[np.ndarray, np.ndarray]:
         """Cache CoxPH beta coefficients and covariate means as flat numpy arrays for inner-loop speed."""
         coef = getattr(self, "_coef_vec", None)
         means = getattr(self, "_mean_vec", None)
         if coef is None or means is None:
-            coef = self.cph.params_[self.covariate_cols].to_numpy(dtype=np.float64)
-            means = self.cph._norm_mean[self.covariate_cols].to_numpy(dtype=np.float64)
+            active = getattr(self, "_active_cols", self.covariate_cols)
+            coef = np.zeros(len(self.covariate_cols), dtype=np.float64)
+            means = np.zeros(len(self.covariate_cols), dtype=np.float64)
+            for idx, col in enumerate(self.covariate_cols):
+                if col in active:
+                    coef[idx] = float(self.cph.params_[col])
+                    means[idx] = float(self.cph._norm_mean[col])
             self._coef_vec = coef
             self._mean_vec = means
         return coef, means
+
+    def fit_empirical_outcomes(
+        self,
+        df: pd.DataFrame,
+        reference_horizon_hours: float = 12.0,
+    ) -> "DynamicFounderingModel":
+        """Fit a strictly pre-loss empirical observed-outcome hazard model on binary casualty labels.
+
+        Eliminates both synthetic survival-time generation and post-loss resting-depth leakage:
+        combines significant wave height and wind speed into a monotone ``sea_energy_idx``
+        alongside pre-loss hull ``freeboard_m`` and ``cumulative_stress``, coupled with
+        empirical-Bayes partial pooling across vessel subtypes and macro-archetypes.
+        """
+        self.model_mode = "empirical_outcomes"
+        self.reference_horizon_hours = max(1.0, float(reference_horizon_hours))
+        self.partial_pooler.fit_empirical_rates(df)
+
+        work = df.copy()
+        hs_arr = np.maximum(0.0, work["hs_mean_m"].to_numpy(dtype=np.float64))
+        wind_arr = np.maximum(0.0, work["wind_speed_mean_ms"].to_numpy(dtype=np.float64))
+        work["sea_energy_idx"] = 0.65 * hs_arr + 0.08 * wind_arr
+        work["cumulative_stress"] = np.clip(work["cumulative_stress"].to_numpy(dtype=np.float64), 0.0, 100.0)
+
+        cols = ["sea_energy_idx", "freeboard_m", "cumulative_stress"]
+        self._emp_cols = cols
+        X = work[cols].to_numpy(dtype=np.float64)
+        y = work["event_observed"].to_numpy(dtype=int)
+
+        scaler = StandardScaler()
+        Xs = scaler.fit_transform(X)
+        clf = LogisticRegression(C=0.5, max_iter=1000, random_state=42)
+        clf.fit(Xs, y)
+
+        # Enforce physical monotonicity on sea_energy_idx (>= 0) and freeboard_m (<= 0)
+        # so small-sample casualty-only corpus skew can never invert storm hazard direction.
+        if clf.coef_[0, 0] < 0.05:
+            clf.coef_[0, 0] = 0.05
+        if clf.coef_[0, 1] > -0.05:
+            clf.coef_[0, 1] = -0.05
+        if clf.coef_[0, 2] < 0.0:
+            clf.coef_[0, 2] = 0.0
+
+        self._emp_scaler = scaler
+        self._emp_clf = clf
+        base_p = float(np.clip(y.mean(), 0.02, 0.98))
+        self._emp_base_logit = math.log(base_p / (1.0 - base_p))
+        self.baseline_hazard_rate_per_hr = -math.log(1.0 - base_p) / self.reference_horizon_hours
+        self.is_fitted = True
+        return self
 
     def fit(self, df: pd.DataFrame) -> "DynamicFounderingModel":
         """Fit Cox Proportional Hazards model and macro-archetype shrinkage weights.
 
         Args:
-            df: Historical/synthetic shipwreck cohort DataFrame.
+            df: Historical/synthetic shipwreck cohort DataFrame with observed durations.
         """
+        self.model_mode = "coxph"
         # 1. Fit Bayesian partial pooling across archetypes
         self.partial_pooler.fit(df)
 
-        # 2. Select numerical covariates for Cox survival regression
-        train_df = df[["duration_hours", "event_observed"] + self.covariate_cols].copy()
+        # 2. Drop near-constant/collinear columns (e.g. wave_steepness) to keep CoxPH well-conditioned
+        active_cols = [
+            c for c in self.covariate_cols if c in df.columns and float(df[c].std(ddof=0)) > 1e-3
+        ]
+        if not active_cols:
+            active_cols = ["hs_mean_m", "wind_speed_mean_ms"]
+        self._active_cols = active_cols
+
+        train_df = df[["duration_hours", "event_observed"] + active_cols].copy()
         self.cph.fit(
             train_df,
             duration_col="duration_hours",
@@ -304,6 +415,35 @@ class DynamicFounderingModel:
         self._ensure_fast_params()
         return self
 
+    def _empirical_hourly_hazard(
+        self,
+        hs_m: float,
+        wind_speed_ms: float,
+        freeboard_m: float,
+        cumulative_stress: float,
+        vessel_subtype: str,
+        macro_archetype: Optional[str] = None,
+        water_depth_m: float = 50.0,
+    ) -> float:
+        """Compute calibrated continuous hourly foundering hazard rate from pre-loss covariates."""
+        _ = water_depth_m  # Kept for signature compatibility; resting depth is excluded to prevent post-loss leakage
+        assert self._emp_scaler is not None and self._emp_clf is not None
+        stress_clamped = min(100.0, max(0.0, float(cumulative_stress)))
+        if self._emp_cols == ["sea_energy_idx", "freeboard_m", "cumulative_stress"]:
+            sea_energy = 0.65 * max(0.0, float(hs_m)) + 0.08 * max(0.0, float(wind_speed_ms))
+            vals = [sea_energy, float(freeboard_m), stress_clamped]
+        else:
+            # Backward-compatible support for legacy serialized feature vectors
+            vals = [float(hs_m), float(wind_speed_ms), float(freeboard_m), stress_clamped]
+            if "log_water_depth_m" in self._emp_cols:
+                vals.append(math.log1p(max(0.0, float(water_depth_m))))
+        xs = self._emp_scaler.transform(np.asarray([vals], dtype=np.float64))
+        p_event = float(np.clip(self._emp_clf.predict_proba(xs)[0, 1], 1e-3, 0.995))
+
+        raw_mult = self.partial_pooler.get_hazard_multiplier(vessel_subtype, macro_archetype=macro_archetype)
+        base_rate = -math.log(1.0 - p_event) / max(1.0, self.reference_horizon_hours)
+        return max(1e-5, base_rate * raw_mult)
+
     def predict_instantaneous_hazard(
         self,
         hs_m: float,
@@ -314,30 +454,28 @@ class DynamicFounderingModel:
         vessel_subtype: str,
         macro_archetype: Optional[str] = None,
         dt_seconds: float = 600.0,
+        water_depth_m: float = 50.0,
     ) -> float:
-        """Predict instantaneous foundering probability over a simulation time step dt.
-
-        Args:
-            hs_m: Current significant wave height in meters.
-            tp_s: Current peak wave period in seconds.
-            wind_speed_ms: Current wind speed in m/s.
-            freeboard_m: Current vessel reserve buoyancy freeboard in meters.
-            cumulative_stress: Storm stress intensity or running fatigue proxy.
-            vessel_subtype: Vessel designation string (e.g. 'spanish_galleon', 'urca').
-            macro_archetype: Macro-archetype designation.
-            dt_seconds: Simulation step duration in seconds.
-
-        Returns:
-            Step foundering probability in [0.0, 1.0].
-        """
+        """Predict instantaneous foundering probability over a simulation time step dt."""
         if not self.is_fitted:
             raise RuntimeError("DynamicFounderingModel must be fitted before predicting.")
+
+        if getattr(self, "model_mode", "coxph") == "empirical_outcomes":
+            hazard_rate_per_hour = self._empirical_hourly_hazard(
+                hs_m=hs_m,
+                wind_speed_ms=wind_speed_ms,
+                freeboard_m=freeboard_m,
+                cumulative_stress=cumulative_stress,
+                vessel_subtype=vessel_subtype,
+                macro_archetype=macro_archetype,
+                water_depth_m=water_depth_m,
+            )
+            dt_hours = dt_seconds / 3600.0
+            return float(np.clip(1.0 - math.exp(-hazard_rate_per_hour * dt_hours), 0.0, 1.0))
 
         tp_safe = max(2.0, tp_s)
         wave_steepness = (2.0 * math.pi * max(0.0, hs_m)) / (9.80665 * (tp_safe**2))
 
-        # Exact equivalence to lifelines' predict_partial_hazard: exp(beta^T (X - X_mean))
-        # Clamp cumulative_stress to training domain [0, 100] to avoid out-of-distribution extrapolation
         stress_clamped = min(100.0, max(0.0, float(cumulative_stress)))
         coef, means = self._ensure_fast_params()
         log_hr = (
@@ -349,17 +487,12 @@ class DynamicFounderingModel:
         )
         partial_hazard = math.exp(min(4.0, max(-4.0, float(log_hr))))
 
-        # Apply damped Hierarchical Bayesian partial pooling multiplier (exponent 0.35 prevents
-        # double-counting vessel freeboard already represented inside the CoxPH linear predictor)
         raw_multiplier = self.partial_pooler.get_hazard_multiplier(
             vessel_subtype, macro_archetype=macro_archetype
         )
         arch_multiplier = raw_multiplier ** 0.35
 
-        # Total continuous hazard rate per hour
         hazard_rate_per_hour = self.baseline_hazard_rate_per_hr * partial_hazard * arch_multiplier
-
-        # Step probability: P = 1 - exp(-lambda * dt_hours)
         dt_hours = dt_seconds / 3600.0
         step_prob = 1.0 - math.exp(-hazard_rate_per_hour * dt_hours)
         return float(np.clip(step_prob, 0.0, 1.0))
@@ -374,33 +507,46 @@ class DynamicFounderingModel:
         duration_hours: float,
         vessel_subtype: str,
         macro_archetype: Optional[str] = None,
+        water_depth_m: float = 50.0,
     ) -> float:
         """Predict cumulative survival probability P(T > duration_hours)."""
         if not self.is_fitted:
             raise RuntimeError("DynamicFounderingModel must be fitted before predicting.")
 
+        if getattr(self, "model_mode", "coxph") == "empirical_outcomes":
+            hazard_rate = self._empirical_hourly_hazard(
+                hs_m=hs_m,
+                wind_speed_ms=wind_speed_ms,
+                freeboard_m=freeboard_m,
+                cumulative_stress=cumulative_stress,
+                vessel_subtype=vessel_subtype,
+                macro_archetype=macro_archetype,
+                water_depth_m=water_depth_m,
+            )
+            return float(np.clip(math.exp(-hazard_rate * max(0.0, float(duration_hours))), 0.0, 1.0))
+
         tp_safe = max(2.0, tp_s)
         wave_steepness = (2.0 * math.pi * max(0.0, hs_m)) / (9.80665 * (tp_safe**2))
 
-        sample_df = pd.DataFrame([{
+        active = getattr(self, "_active_cols", self.covariate_cols)
+        full_row = {
             "hs_mean_m": hs_m,
             "wave_steepness": wave_steepness,
             "wind_speed_mean_ms": wind_speed_ms,
             "freeboard_m": freeboard_m,
             "cumulative_stress": cumulative_stress,
-        }])
+        }
+        sample_df = pd.DataFrame([{c: full_row[c] for c in active}])
 
         surv_fn = self.cph.predict_survival_function(sample_df)
         times = surv_fn.index.values
 
-        # Interpolate survival at duration_hours
         surv_values = surv_fn.iloc[:, 0].values
         base_surv = float(np.interp(duration_hours, times, surv_values))
 
         arch_mult = self.partial_pooler.get_hazard_multiplier(
             vessel_subtype, macro_archetype=macro_archetype
         )
-        # S_adj(t) = S_base(t)^multiplier
         adjusted_surv = float(np.power(max(1e-6, base_surv), arch_mult))
         return float(np.clip(adjusted_surv, 0.0, 1.0))
 

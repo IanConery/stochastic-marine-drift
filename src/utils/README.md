@@ -28,7 +28,7 @@ Quantifies localization accuracy against confirmed archaeological seafloor coord
 2. **Search Area Reduction (SAR) Ratio**:
    Measures reduction in 95% search polygon area relative to a circular dead-reckoning search zone around the Last Known Position:
    $$\text{SAR} = \left(1 - \frac{\text{Area}_{\text{model\_95\%}}}{\text{Area}_{\text{naive\_LKP}}}\right) \times 100\%$$
-   Across the 10-wreck historical benchmark suite, mean joint SAR is 88.2% with 100% 95%-contour and 80%-contour containment and 4.84 km mean centroid error.
+   Across the 10-wreck withheld historical benchmark suite, mean joint SAR is 89.4% with 90.0% 95%-contour and 80%-contour containment and 6.09 km mean centroid error (and 100.0% 95%-contour containment with 75.6% mean SAR across the 8 strictly blind NOAA AWOIS holdout wrecks).
 3. **Centroid Localization Error**:
    Great-circle distance from the predicted Maximum A Posteriori (MAP) peak to the documented seafloor site.
 
