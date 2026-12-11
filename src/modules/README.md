@@ -1,6 +1,6 @@
 # Decoupled Environmental Physics Modules (`src/modules/`)
 
-This package implements independent numerical solvers for atmospheric, hydrodynamic, tidal, wave, cyclone, bathymetric, and deep-water forcing, along with observational data loaders and archival/multi-source wreck catalog builders.
+This package implements independent numerical solvers for atmospheric, hydrodynamic, tidal, wave, cyclone, bathymetric, and deep-water forcing, along with observational data loaders and archival/multi-source wreck catalog builders. Full governing equations are documented in [`docs/methodology.md`](../../docs/methodology.md).
 
 ---
 

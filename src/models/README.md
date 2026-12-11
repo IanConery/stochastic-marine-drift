@@ -1,6 +1,6 @@
 # Simulation Engines & Machine Learning Models (`src/models/`)
 
-This package contains the RK2 forward Monte Carlo particle drift simulator, land-blocked reverse-time trajectory backtracker, paired-wreck inverse verification model, bi-directional spatial closure engine, Physics-Informed Neural ODE solver, dynamic foundering survival model, convoy Graph Attention Network, post-depositional dispersal model, and hybrid physics-guided machine learning pipelines.
+This package contains the RK2 forward Monte Carlo particle drift simulator, land-blocked reverse-time trajectory backtracker, paired-wreck inverse verification model, bi-directional spatial closure engine, Physics-Informed Neural ODE solver, dynamic foundering survival model, convoy Graph Attention Network, post-depositional dispersal model, and hybrid physics-guided machine learning pipelines. For full derivations and benchmark tables, see [`docs/methodology.md`](../../docs/methodology.md) and [`docs/benchmarks_and_data.md`](../../docs/benchmarks_and_data.md).
 
 ---
 

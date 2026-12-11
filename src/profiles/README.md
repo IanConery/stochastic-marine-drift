@@ -1,6 +1,6 @@
 # Vessel Profiles & Universal Hull Geometry (`src/profiles/`)
 
-This package defines the hydrodynamic, aerodynamic, and physical hull properties governing how vessels drift on the surface, respond to wave stress, and descend through the water column across historical and modern eras.
+This package defines the hydrodynamic, aerodynamic, and physical hull properties governing how vessels drift on the surface, respond to wave stress, and descend through the water column across historical and modern eras. For full mathematical derivations, see [`docs/methodology.md`](../../docs/methodology.md).
 
 ---
 
