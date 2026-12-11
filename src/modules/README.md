@@ -41,10 +41,12 @@ Incorporates boundary-layer cross-isobar inflow angles ($15^\circ\text{–}25^\c
   * Forward 3D descent integrates multi-depth horizontal current deflections and hydrodynamic glide ($L/D$).
   * Inverse 3D ascent reverses velocity vectors ($-\vec{V}_{\text{deep}} - \vec{V}_{\text{glide}}$) from seafloor wreck coordinates up to the Surface Point of Sink (SPS).
 
-### G. Bathymetric Collision, Vector Coastlines & Historical Reanalysis (`collision.py`, `coastline.py`, `reanalysis.py`)
+### G. Bathymetric Collision, Vector Coastlines, Eddy Currents, Paleoclimate & Reanalysis (`collision.py`, `coastline.py`, `eddy_currents.py`, `paleoclimate.py`, `reanalysis.py`)
 * **Bathymetric Grounding (`collision.py`)**: Evaluates instantaneous water depth under the keel against NOAA ETOPO 2022 30s / ETOPO1 bilinear `BathymetricGrid` arrays, callable depth functions, or scalar depths with depth-limited breaking wave-trough plunge ($D_{\text{eff}} = Z_{\text{depth}} + \eta_{\text{tide}} - \frac{1}{2}\min(H_s, 0.78(Z_{\text{depth}} + \eta_{\text{tide}})) \le Z_{\text{draft}}$).
 * **Vector Coastlines (`coastline.py`)**: Natural Earth 10m clipped Caribbean/W-Atlantic land polygons (`caribbean_coastline_10m.geojson`, 692 polygons) indexed via `shapely.STRtree` for fast `is_land` and `segment_crosses_land` checks so narrow cays and barrier islands do not blur into coarse grid cells.
-* **Date-Specific Historical Reanalysis (`reanalysis.py`)**: `HistoricalReanalysisProvider` fetches and caches real historical 10 m wind vectors, MSLP, and fetch-consistent wind-sea states from Open-Meteo ERA5 (1940–present, hourly) and NOAA 20CRv3 OPeNDAP (1836–1939, daily) into `data/raw/reanalysis/historical_forcing_cache.json`.
+* **Daily 3D Eddy Currents & Meander Ensembles (`eddy_currents.py`)**: `HistoricalEddyCurrentProvider` fetches and caches 1/12° ($\approx 8\text{ km}$) 3D ocean current patches from HYCOM GOFS 3.1 (`1994–2015`), HYCOM `GLBy0.08/expt_93.0` (`2018–2024`), and NOAA PSL GODAS (`1993+`), while `sample_meander_realization` draws cross-stream Loop Current and Gulf Stream meander states for pre-1993 losses.
+* **Two-Axis Era & Paleoclimate Modifiers (`paleoclimate.py`)**: Decouples chronological era (`year`) from hull construction (`VesselProfile`), applying historical Western Atlantic sea-level and Mississippi Delta subsidence depth offsets, Little Ice Age tropical SST Potential-Intensity scaling, and Straits of Florida paleocurrent scaling.
+* **Sub-Daily Reanalysis & Directional Swell (`reanalysis.py`)**: `HistoricalReanalysisProvider` fetches and caches snapshot and sub-daily 10 m wind series (`SubdailyWindWaveSeries`) from Open-Meteo ERA5 (1940–present, hourly) and NOAA 20CRv3 OPeNDAP (1836–1939, 3-hourly and daily) alongside pre-1836 *Norte* frontal templates and two-timescale directional wind-sea/swell relaxation (`data/raw/reanalysis/`).
 
 ---
 

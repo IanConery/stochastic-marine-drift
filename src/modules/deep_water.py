@@ -1,7 +1,7 @@
 """3D water column physics, terminal descent/ascent velocity, and hydrodynamic glide."""
 
 import math
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Literal, Optional, Tuple
 
 from src.profiles.vessel_class import VesselProfile
 
@@ -59,6 +59,7 @@ def simulate_3d_descent(
     glide_heading_deg: Optional[float] = None,
     num_depth_steps: int = 50,
     seafloor_depth_fn: Optional[Callable[[float, float], float]] = None,
+    hull_section: Literal["intact", "heavy_stern", "bow_section"] = "intact",
 ) -> Tuple[float, float, float, List[Tuple[float, float, float]]]:
     """Simulate 3D underwater descent from Surface Point of Sink (SPS) to seafloor.
 
@@ -68,7 +69,7 @@ def simulate_3d_descent(
     if seafloor_depth_m <= 0:
         raise ValueError(f"seafloor_depth_m must be strictly positive, got {seafloor_depth_m}")
 
-    w_term = profile.terminal_descent_rate_m_s
+    w_term = profile.effective_terminal_descent_rate(hull_section=hull_section)
     total_descent_time_s = seafloor_depth_m / w_term
 
     dz = seafloor_depth_m / float(num_depth_steps)
@@ -80,8 +81,9 @@ def simulate_3d_descent(
 
     waypoints: List[Tuple[float, float, float]] = [(cur_x, cur_y, cur_z)]
 
-    # Compute step glide vector if glide ratio > 0
-    glide_ratio = profile.glide_ratio
+    # Compute step glide vector if glide ratio > 0 (stern engine section tumbles steeper; bow planes wider)
+    sec_glide_mult = 0.72 if hull_section == "heavy_stern" else (1.18 if hull_section == "bow_section" else 1.0)
+    glide_ratio = profile.glide_ratio * sec_glide_mult
     heading_rad = (
         math.radians(glide_heading_deg % 360.0)
         if glide_heading_deg is not None
@@ -150,7 +152,7 @@ def simulate_3d_ascent_backtrack(
     if seafloor_depth_m <= 0:
         raise ValueError(f"seafloor_depth_m must be positive, got {seafloor_depth_m}")
 
-    w_term = profile.terminal_descent_rate_m_s
+    w_term = profile.effective_terminal_descent_rate(hull_section="intact")
     ascent_time_s = seafloor_depth_m / w_term
 
     dz = seafloor_depth_m / float(num_depth_steps)

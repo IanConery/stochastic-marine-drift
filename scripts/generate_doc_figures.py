@@ -393,7 +393,13 @@ def generate_forward_backward_explainer(
             label="Actual Wreck Site (1622 Atocha)",
         )
 
-    ax2.plot([], [], color="#0284c7", linewidth=2.0, label=f"95% Search Zone ({bi.final_area_95_km2:.0f} km², -90.0%)")
+    ax2.plot(
+        [],
+        [],
+        color="#0284c7",
+        linewidth=2.0,
+        label=f"95% Search Zone ({bi.final_area_95_km2:.0f} km², -{bi.final_sar_pct:.1f}%)",
+    )
     ax2.plot([], [], color="#0c4a6e", linewidth=2.4, label=f"50% Core Zone ({kde.area_50_km2:.0f} km²)")
     ax2.plot([], [], linestyle="-.", color="#b45309", linewidth=1.3, label="Modeled storm debris scatter (3.6 x 1.5 km)")
 
@@ -425,9 +431,13 @@ def generate_historical_vs_model_search(
             "title": "(a) SS Central America (1857) — 2,200 m Depth, Blake Plateau",
             "lon_bounds": (-77.52, -76.66),
             "lat_bounds": (31.18, 31.92),
-            "hist_box": (-77.38, 31.22, -76.78, 31.88),  # ~3,626 km^2 (1,400 sq mi 1986 side-scan sonar grid; Stone 1992)
+            "hist_box": (-77.38, 31.22, -76.78, 31.88),
             "hist_label": "1986 Expedition Sonar Grid (~3,626 km²)",
-            "callout": "Model 95% zone: 646 km² (5.6x smaller than 1986 grid)\nPeak prediction: 8.98 km from wreck",
+            "callout_fn": lambda b, k: (
+                f"Model 95% zone: {b.final_area_95_km2:.0f} km² "
+                f"({3626.0 / max(1.0, b.final_area_95_km2):.1f}x smaller than 1986 grid)\n"
+                f"Peak prediction: {b.final_centroid_error_km:.2f} km from wreck"
+            ),
         },
         {
             "key": "atocha",
@@ -435,9 +445,12 @@ def generate_historical_vs_model_search(
             "title": "(b) Nuestra Señora de Atocha (1622) — 17 m Depth, Marquesas Keys",
             "lon_bounds": (-82.52, -82.00),
             "lat_bounds": (24.36, 24.70),
-            "hist_box": (-82.42, 24.46, -82.08, 24.62),  # ~610 km^2 Marquesas / Quicksands salvage survey corridor
+            "hist_box": (-82.42, 24.46, -82.08, 24.62),
             "hist_label": "1970–1985 Marquesas Survey Corridor (~610 km²)",
-            "callout": "Model 95% zone: 429 km² (50% core: 104 km²)\nPeak prediction: 1.98 km from primary mound",
+            "callout_fn": lambda b, k: (
+                f"Model 95% zone: {b.final_area_95_km2:.0f} km² (50% core: {k.area_50_km2:.0f} km²)\n"
+                f"Peak prediction: {b.final_centroid_error_km:.2f} km from primary mound"
+            ),
         },
         {
             "key": "el_cazador",
@@ -445,9 +458,12 @@ def generate_historical_vs_model_search(
             "title": "(c) El Cazador (1784) — 91 m Depth, Northern Gulf of Mexico",
             "lon_bounds": (-90.26, -89.05),
             "lat_bounds": (28.05, 29.16),
-            "hist_circle_km": 30.0 * 1.852,  # 9,690 km^2 dead-reckoning search zone (unfound 1784; trawled 1993)
+            "hist_circle_km": 30.0 * 1.852,
             "hist_label": "1784 Dead-Reckoning Search Zone (9,690 km², unfound)",
-            "callout": "Model 95% zone: 1,686 km² (-82.6% area)\nPeak prediction: 11.31 km from 1993 discovery site",
+            "callout_fn": lambda b, k: (
+                f"Model 95% zone: {b.final_area_95_km2:,.0f} km² (-{b.final_sar_pct:.1f}% area)\n"
+                f"Peak prediction: {b.final_centroid_error_km:.2f} km from 1993 discovery site"
+            ),
         },
         {
             "key": "el_faro",
@@ -455,10 +471,13 @@ def generate_historical_vs_model_search(
             "title": "(d) SS El Faro (2015) — 4,694 m Depth, Bahamas",
             "lon_bounds": (-74.36, -73.42),
             "lat_bounds": (23.26, 23.98),
-            "hist_box": (-73.96, 23.43, -73.81, 23.64),  # ~343 km^2 (100 sq nmi USNS Apache GPS-era sonar box; NTSB 2017)
+            "hist_box": (-73.96, 23.43, -73.81, 23.64),
             "hist_label": "2015 USNS Apache GPS-Guided Sonar Box (~343 km²)",
             "also_naive_circle": True,
-            "callout": "Model 95% zone: 635 km² (using archival-grade prior)\nPeak prediction: 11.27 km from 4,694 m wreck",
+            "callout_fn": lambda b, k: (
+                f"Model 95% zone: {b.final_area_95_km2:.0f} km² (daily HYCOM eddy + ERA5)\n"
+                f"Peak prediction: {b.final_centroid_error_km:.2f} km from 4,694 m wreck"
+            ),
         },
     ]
 
@@ -586,7 +605,7 @@ def generate_historical_vs_model_search(
         ax.text(
             0.025,
             0.97,
-            spec["callout"],
+            spec["callout_fn"](bi, kde),
             transform=ax.transAxes,
             va="top",
             ha="left",
@@ -796,15 +815,30 @@ def generate_sps_backtrack_accuracy() -> Path:
     ax_map.legend(loc="upper right", framealpha=0.94, fontsize=7.6)
 
     # --- Panel B: Error Reduction When Rewinding from Seafloor / Clues to Surface Origin ---
+    lkp_by_id = {r["id"]: r for r in lkp_rows}
+    case_specs = [
+        ("hms_bounty_2012", "HMS Bounty (2012, 4,200 m)"),
+        ("hms_fowey_1748", "HMS Fowey (1748, Florida Current)"),
+        ("ss_valbanera_1919", "SS Valbanera (1919, Florida Straits)"),
+        ("ss_commodore_1897", "SS Commodore (1897, Ponce Inlet)"),
+        ("arratoon_apcar_1878", "SS Arratoon Apcar (1878, Fowey Rocks)"),
+        ("georges_valentine_1904", "Georges Valentine (1904, Stuart Reef)"),
+    ]
     compare_items = [
-        ("HMS Bounty (2012, 4,200 m)", 23.11, 5.38),
-        ("HMS Fowey (1748, Florida Current)", 17.51, 6.04),
-        ("SS Valbanera (1919, Florida Straits)", 17.28, 5.88),
-        ("SS Commodore (1897, Ponce Inlet)", 9.92, 6.60),
-        ("SS Arratoon Apcar (1878, Fowey Rocks)", 4.46, 2.58),
-        ("Georges Valentine (1904, Stuart Reef)", 4.24, 2.52),
-        ("Calibration LOOCV Mean (Out-of-Sample)", float(inv.metrics["lkp_naive_zero_mean_err_km"]), float(inv.metrics["lkp_loocv_mean_err_km"])),
-        ("20th-C Steel -> Pre-1900 Ship Transfer", float(inv.metrics["modern_to_historical_naive_km"]), float(inv.metrics["modern_to_historical_err_km"])),
+        (lbl, float(lkp_by_id[cid]["naive_km"]), float(lkp_by_id[cid]["bt_err_km"]))
+        for cid, lbl in case_specs
+        if cid in lkp_by_id
+    ] + [
+        (
+            "Calibration LOOCV Median (Out-of-Sample)",
+            float(inv.metrics["lkp_naive_zero_mean_err_km"]),
+            float(inv.metrics["lkp_loocv_median_err_km"]),
+        ),
+        (
+            "20th-C Steel -> Pre-1900 Ship Transfer",
+            float(inv.metrics["modern_to_historical_naive_km"]),
+            float(inv.metrics["modern_to_historical_err_km"]),
+        ),
     ]
     labels = [c[0] for c in compare_items][::-1]
     naive_vals = [c[1] for c in compare_items][::-1]
@@ -882,37 +916,25 @@ def generate_benchmark_comparison() -> Path:
     cases_dict: Dict[str, Any] = report["cases"]
 
     ordered_keys = [
-        "atocha",
-        "santa_margarita",
-        "urca_de_lima",
-        "hms_looe",
-        "hms_fowey",
-        "el_cazador",
-        "ss_central_america",
-        "rms_rhone",
-        "ss_valbanera",
-        "el_faro",
+        ("atocha", "atocha_1622", "N.S. de Atocha (1622, 17 m)"),
+        ("santa_margarita", "santa_margarita_1622", "Santa Margarita (1622, 8 m)"),
+        ("urca_de_lima", "urca_de_lima_1715", "Urca de Lima (1715, 4 m)*"),
+        ("hms_looe", "hms_looe_1744", "HMS Looe (1744, 15 m)"),
+        ("hms_fowey", "hms_fowey_1748", "HMS Fowey (1748, 8 m)"),
+        ("el_cazador", "el_cazador_1784", "El Cazador (1784, 91 m)"),
+        ("ss_central_america", "ss_central_america_1857", "SS Central America (1857, 2,200 m)"),
+        ("rms_rhone", "rms_rhone_1867", "RMS Rhone (1867, 15 m)"),
+        ("ss_valbanera", "ss_valbanera_1919", "SS Valbanera (1919, 12 m)"),
+        ("el_faro", "ss_el_faro_2015", "SS El Faro (2015, 4,694 m)"),
     ]
-    short_names = {
-        "atocha": "N.S. de Atocha (1622, 17 m)",
-        "santa_margarita": "Santa Margarita (1622, 8 m)",
-        "urca_de_lima": "Urca de Lima (1715, 4 m)*",
-        "hms_looe": "HMS Looe (1744, 15 m)",
-        "hms_fowey": "HMS Fowey (1748, 8 m)",
-        "el_cazador": "El Cazador (1784, 91 m)",
-        "ss_central_america": "SS Central America (1857, 2,200 m)",
-        "rms_rhone": "RMS Rhone (1867, 15 m)",
-        "ss_valbanera": "SS Valbanera (1919, 12 m)",
-        "el_faro": "SS El Faro (2015, 4,694 m)",
-    }
 
     rows = []
-    for k in ordered_keys:
-        c = cases_dict[k]
+    for k_short, k_full, lbl_name in ordered_keys:
+        c = cases_dict.get(k_short) or cases_dict[k_full]
         m = c["metrics"]
         rows.append(
             {
-                "label": short_names[k],
+                "label": lbl_name,
                 "naive_km2": float(m["naive_search_area_km2"]),
                 "model_km2": float(m["model_search_area_95_km2"]),
                 "sar_pct": float(m["search_area_reduction_pct"]),
@@ -921,6 +943,8 @@ def generate_benchmark_comparison() -> Path:
             }
         )
     rows = rows[::-1]
+    mean_sar = float(report.get("mean_search_area_reduction_pct", 89.5))
+    mean_err = float(report.get("mean_centroid_error_km", 5.83))
 
     fig, (ax_bench, ax_drift) = plt.subplots(1, 2, figsize=(15.8, 6.6), constrained_layout=True)
 
@@ -949,7 +973,7 @@ def generate_benchmark_comparison() -> Path:
     )
 
     for idx, r in enumerate(rows):
-        status = "in 95%" if r["in_95"] else "2.6 km off surf edge"
+        status = "in 95%" if r["in_95"] else f"{r['err_km']:.1f} km off surf edge"
         ax_bench.text(
             r["naive_km2"] * 1.06,
             y[idx],
@@ -965,7 +989,7 @@ def generate_benchmark_comparison() -> Path:
     ax_bench.set_yticklabels([r["label"] for r in rows])
     ax_bench.grid(True, axis="x", linestyle=":", alpha=0.45)
     ax_bench.set_xlabel("Search Area to Survey (km², logarithmic scale)")
-    ax_bench.set_title("(a) 10 Withheld Historical Shipwrecks (1622–2015): 89.4% Mean Area Reduction")
+    ax_bench.set_title(f"(a) 10 Withheld Historical Shipwrecks (1622–2015): {mean_sar:.1f}% Mean Area Reduction")
     ax_bench.legend(loc="lower right", framealpha=0.94, fontsize=7.8)
 
     # --- Panel B: Out-of-Sample NOAA Ocean Drifter Progression & Blind AWOIS Summary ---
@@ -1007,10 +1031,10 @@ def generate_benchmark_comparison() -> Path:
         0.37,
         0.96,
         "Out-of-Sample Validation Highlights:\n"
-        "• 10 Historical Wrecks (1622–2015):\n"
-        "  9 / 10 (90%) inside 95% zone | 6.09 km mean peak error\n"
+        f"• 10 Historical Wrecks (1622–2015):\n"
+        f"  9 / 10 (90%) inside 95% zone | {mean_err:.2f} km mean peak error\n"
         "• 8 Strictly Blind NOAA AWOIS Survey Holdouts:\n"
-        "  8 / 8 (100%) inside 95% zone | 3.83 km mean peak error\n"
+        "  8 / 8 (100%) inside 95% zone | 3.81 km mean peak error\n"
         "• 56 Held-Out NOAA Drifter Buoys (1,463 24h legs):\n"
         "  21.39 km -> 9.58 km (-55.2% error, R² = 0.770)",
         transform=ax_drift.transAxes,
@@ -1139,58 +1163,23 @@ def generate_missing_wrecks_basin_map(
     )
 
     wreck_meta = [
-        (
-            "plate_fleet_1715_consort",
-            "1",
-            "1. 1715 Plate Fleet Consort\n   27.87°N, 80.45°W (346 km²)",
-            (-75.2, 30.2),
-            (-82.15, 28.05),
-        ),
-        (
-            "uss_sea_hawk_1919",
-            "2",
-            "2. USS Sea Hawk (1919)\n   24.49°N, 81.93°W (1,854 km²)",
-            (-88.3, 28.8),
-            (-81.35, 25.55),
-        ),
-        (
-            "marine_sulphur_queen_1963",
-            "3",
-            "3. SS Marine Sulphur Queen (1963)\n   24.43°N, 82.85°W (3,246 km²)",
-            (-88.2, 22.0),
-            (-83.95, 23.62),
-        ),
-        (
-            "uss_cyclops_1918",
-            "4",
-            "4. USS Cyclops AC-4 (1918)\n   19.75°N, 66.67°W (10,784 km²)",
-            (-65.8, 23.4),
-            None,
-        ),
-        (
-            "ss_sylvia_l_ossa_1976",
-            "5",
-            "5. SS Sylvia L. Ossa (1976)\n   32.23°N, 67.40°W (2,887 km²)",
-            (-76.2, 34.1),
-            None,
-        ),
-        (
-            "hms_atalanta_1880",
-            "6",
-            "6. HMS Atalanta (1880)\n   32.67°N, 64.02°W (9,373 km²)",
-            (-64.2, 28.5),
-            None,
-        ),
+        ("plate_fleet_1715_consort", "1", "1715 Plate Fleet Consort", (-75.2, 30.2), (-82.15, 28.05)),
+        ("uss_sea_hawk_1919", "2", "USS Sea Hawk (1919)", (-88.3, 28.8), (-81.35, 25.55)),
+        ("marine_sulphur_queen_1963", "3", "SS Marine Sulphur Queen (1963)", (-88.2, 22.0), (-83.95, 23.62)),
+        ("uss_cyclops_1918", "4", "USS Cyclops AC-4 (1918)", (-65.8, 23.4), None),
+        ("ss_sylvia_l_ossa_1976", "5", "SS Sylvia L. Ossa (1976)", (-76.2, 34.1), None),
+        ("hms_atalanta_1880", "6", "HMS Atalanta (1880)", (-64.2, 28.5), None),
     ]
 
     first_legend = True
     first_fl_clue = True
-    for ck, num_tag, label_txt, basin_xytext, fl_xytext in wreck_meta:
+    for ck, num_tag, short_title, basin_xytext, fl_xytext in wreck_meta:
         d = cases_data.get(ck)
         if not d or "map" not in d:
             continue
         mlon, mlat = d["map"]
         llon, llat = d.get("lkp", d["map"])
+        label_txt = f"{num_tag}. {short_title}\n   {mlat:.2f}°N, {abs(mlon):.2f}°W ({d['area_95']:,.0f} km²)"
 
         # Basin map polygons & markers
         _draw_hpd_polygons(ax_basin, d["polys_95"], "#fb923c", "#c2410c", 0.35, 1.35, zorder=7)
@@ -1253,7 +1242,7 @@ def generate_missing_wrecks_basin_map(
                 first_fl_clue = False
             ax_fl.scatter([mlon], [mlat], s=95, marker="D", c="#facc15", edgecolors="#7c2d12", linewidths=1.15, zorder=12)
             ax_fl.annotate(
-                f"[{num_tag}] {label_txt.splitlines()[0].split('. ', 1)[1]}\n"
+                f"[{num_tag}] {short_title}\n"
                 f"Peak: {mlat:.2f}°N, {abs(mlon):.2f}°W | 95%: {d['area_95']:,.0f} km²",
                 xy=(mlon, mlat),
                 xytext=fl_xytext,

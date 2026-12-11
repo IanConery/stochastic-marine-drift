@@ -38,9 +38,14 @@ from src.modules.data_loaders import (
     resolve_best_bathymetry_path,
     resolve_data_path,
 )
+from src.modules.eddy_currents import HistoricalEddyCurrentProvider
 from src.modules.extreme_event import (
     blend_cyclone_and_ambient_wind,
     cyclone_eye_distance_and_rmw_km,
+)
+from src.modules.paleoclimate import (
+    calibration_fix_precision_weight,
+    paleo_western_boundary_current_scale,
 )
 from src.modules.reanalysis import HistoricalReanalysisProvider
 from src.profiles.presets import profile_from_physical_dimensions
@@ -152,23 +157,51 @@ def _resolve_wreck_environment(
     curr_grid: Any,
     tracks_df: Any,
     bathy_grid: Any,
+    eddy_provider: Optional[HistoricalEddyCurrentProvider] = None,
+    reanalysis_provider: Optional[HistoricalReanalysisProvider] = None,
 ) -> Dict[str, float]:
-    """Resolve NOAA surface current, storm/synoptic wind, and depth strictly at anchor (no resting leakage)."""
+    """Resolve daily eddy / AOML surface current, storm/sub-daily wind, and depth strictly at anchor."""
     anc_lat = wreck.anchor_lat
     anc_lon = wreck.anchor_lon
     month = _parse_month(wreck.loss_date_iso)
 
-    if curr_grid is not None:
-        u_curr, v_curr = curr_grid.sample_velocity_bilinear(anc_lat, anc_lon, month=month, fallback=(0.15, 0.05))
-    else:
-        u_curr, v_curr = 0.15, 0.05
+    u_curr, v_curr = 0.15, 0.05
+    used_eddy = False
+    if wreck.year >= 1993 and wreck.loss_date_iso:
+        e_prov = eddy_provider or HistoricalEddyCurrentProvider(allow_network=False)
+        patch = e_prov.get_patch(anc_lat, anc_lon, wreck.loss_date_iso)
+        if patch is not None:
+            surf_g, _ = patch.to_surface_and_3d_grids()
+            u_curr, v_curr = surf_g.sample_velocity_bilinear(anc_lat, anc_lon, fallback=(0.15, 0.05))
+            used_eddy = True
 
+    if not used_eddy and curr_grid is not None:
+        u_curr, v_curr = curr_grid.sample_velocity_bilinear(anc_lat, anc_lon, month=month, fallback=(0.15, 0.05))
+        lia_sc = paleo_western_boundary_current_scale(wreck.year, anc_lat, anc_lon)
+        u_curr *= lia_sc
+        v_curr *= lia_sc
+
+    r_prov = reanalysis_provider or HistoricalReanalysisProvider(allow_network=False)
     u_wind = wreck.u10_wind_m_s
     v_wind = wreck.v10_wind_m_s
-    if (u_wind is None or v_wind is None) and wreck.loss_date_iso:
-        snap = HistoricalReanalysisProvider(allow_network=False).get_forcing(
-            anc_lat, anc_lon, wreck.loss_date_iso
+
+    # Integrate sub-daily frontal/storm wind evolution across [0, drift_hours_est] when cached
+    if wreck.year >= 1836 and wreck.loss_date_iso and wreck.drift_hours_est >= 0.5:
+        s_ser = r_prov.get_subdaily_series(
+            anc_lat, anc_lon, wreck.loss_date_iso, duration_hours=max(12.0, wreck.drift_hours_est + 6.0)
         )
+        if s_ser is not None:
+            sample_pts = np.linspace(0.0, float(wreck.drift_hours_est), 7)
+            evals = [s_ser.evaluate_at_hour(float(th)) for th in sample_pts]
+            u_mean = float(np.mean([ev[0] for ev in evals]))
+            v_mean = float(np.mean([ev[1] for ev in evals]))
+            max_s = max(math.hypot(ev[0], ev[1]) for ev in evals)
+            ref_s = math.hypot(u_wind, v_wind) if (u_wind is not None and v_wind is not None) else 0.0
+            if ref_s <= 1e-3 or max_s >= 0.65 * ref_s:
+                u_wind, v_wind = u_mean, v_mean
+
+    if (u_wind is None or v_wind is None) and wreck.loss_date_iso:
+        snap = r_prov.get_forcing(anc_lat, anc_lon, wreck.loss_date_iso)
         if snap is not None:
             u_wind = snap.u10_wind_m_s
             v_wind = snap.v10_wind_m_s
@@ -252,8 +285,8 @@ def _fit_surface_parameters(
         rev_dx, rev_dy = w.observed_reverse_offset_m
         fwd_dx, fwd_dy = -rev_dx, -rev_dy
 
-        # Subtract subsurface descent current drift
-        t_desc = env["depth_m"] / max(0.3, w.profile.terminal_descent_rate_m_s)
+        # Subtract subsurface descent current drift using cargo-adjusted terminal descent velocity
+        t_desc = env["depth_m"] / max(0.3, w.profile.effective_terminal_descent_rate())
         sub_dx = beta_sub * env["u_curr"] * t_desc
         sub_dy = beta_sub * env["v_curr"] * t_desc
 
@@ -261,15 +294,16 @@ def _fit_surface_parameters(
         uw, vw = env["u_wind"], env["v_wind"]
         uc, vc = env["u_curr"], env["v_curr"]
 
-        # Scale rows by 1 / (dt_s * max(1.0, wind_spd / 15.0)) so one Cat-4 hurricane does not
-        # dominate squared-error weights 16x over moderate-gale wrecks.
+        # Scale rows by chronological fix-precision weight and 1 / (dt_s * max(1.0, wind_spd / 15.0))
+        prec_w = math.sqrt(calibration_fix_precision_weight(w.year, w.anchor_type))
         wspd_norm = max(1.0, math.hypot(uw, vw) / 15.0)
-        inv_s = 1.0 / (dt_s * wspd_norm)
+        inv_s = prec_w / (dt_s * wspd_norm)
+        row_scale = prec_w / wspd_norm
         # East equation: c_curr * uc + a * (rw * uw) + b * (rw * vw)  (clockwise +theta right of wind in NH)
-        X_rows.append([uc / wspd_norm, rw * uw / wspd_norm, rw * vw / wspd_norm])
+        X_rows.append([uc * row_scale, rw * uw * row_scale, rw * vw * row_scale])
         y_vals.append((fwd_dx - sub_dx) * inv_s)
         # North equation: c_curr * vc + a * (rw * vw) - b * (rw * uw)
-        X_rows.append([vc / wspd_norm, rw * vw / wspd_norm, -rw * uw / wspd_norm])
+        X_rows.append([vc * row_scale, rw * vw * row_scale, -rw * uw * row_scale])
         y_vals.append((fwd_dy - sub_dy) * inv_s)
 
     X = np.asarray(X_rows, dtype=np.float64)
@@ -305,7 +339,14 @@ class InverseBacktrackModel:
     sps_sigma_base_m: float = 1400.0
     sps_sigma_per_depth_m: float = 0.45
     lkp_sigma_per_hour_m: float = 1600.0
+    timber_sail_windage_mult: float = 1.0
     metrics: Dict[str, Any] = field(default_factory=dict)
+
+    def _effective_k_windage(self, profile: VesselProfile) -> float:
+        """Apply hierarchical partially pooled hull-construction windage multiplier."""
+        if not profile.is_modern and profile.mast_count > 0:
+            return self.k_windage * self.timber_sail_windage_mult
+        return self.k_windage
 
     def predict_reverse_offset_m(
         self,
@@ -327,10 +368,11 @@ class InverseBacktrackModel:
         u_w_rot = u_wind * cos_d + v_wind * sin_d
         v_w_rot = -u_wind * sin_d + v_wind * cos_d
 
-        u_surf = self.c_curr * u_curr + self.k_windage * rw * u_w_rot
-        v_surf = self.c_curr * v_curr + self.k_windage * rw * v_w_rot
+        k_eff = self._effective_k_windage(profile)
+        u_surf = self.c_curr * u_curr + k_eff * rw * u_w_rot
+        v_surf = self.c_curr * v_curr + k_eff * rw * v_w_rot
 
-        t_desc = max(0.0, water_depth_m) / max(0.3, profile.terminal_descent_rate_m_s)
+        t_desc = max(0.0, water_depth_m) / max(0.3, profile.effective_terminal_descent_rate())
         sub_dx = self.beta_subsurface * u_curr * t_desc
         sub_dy = self.beta_subsurface * v_curr * t_desc
 
@@ -397,7 +439,14 @@ class InverseBacktrackModel:
                 uc_cand, vc_cand = env.sample_ocean_current(la, lo)
                 u_curr = 0.5 * (u_curr_anc + uc_cand)
                 v_curr = 0.5 * (v_curr_anc + vc_cand)
-                u_w_loc, v_w_loc = u_wind, v_wind
+                if getattr(env, "subdaily_wind_series", None) is not None:
+                    us0, vs0, _, _, _, _ = env.sample_synoptic_wind_and_waves(0.0)
+                    usm, vsm, _, _, _, _ = env.sample_synoptic_wind_and_waves(0.5 * drift_hours)
+                    us1, vs1, _, _, _, _ = env.sample_synoptic_wind_and_waves(drift_hours)
+                    u_w_loc = (us0 + 2.0 * usm + us1) / 4.0
+                    v_w_loc = (vs0 + 2.0 * vsm + vs1) / 4.0
+                else:
+                    u_w_loc, v_w_loc = u_wind, v_wind
                 if env.active_cyclone is not None:
                     # Sample midpoint storm forcing across [0, drift_hours] and blend radially (C5)
                     uc0, vc0, _ = env.sample_cyclone_wind(lkp_lat, lkp_lon, elapsed_hours=0.0)
@@ -473,11 +522,25 @@ class InverseBacktrackModel:
         blind_wrecks = [w for w in wrecks if w.benchmark_role == "blind_holdout"]
         bench_withheld = [w for w in wrecks if exclude_benchmarks and w.benchmark_role == "curated_benchmark"]
 
+        eddy_prov = HistoricalEddyCurrentProvider(allow_network=False)
+        rean_prov = HistoricalReanalysisProvider(allow_network=False)
         enriched: List[Tuple[PairedFoundWreck, Dict[str, float]]] = [
-            (w, _resolve_wreck_environment(w, curr_grid, tracks_df, bathy_grid)) for w in cal_wrecks
+            (
+                w,
+                _resolve_wreck_environment(
+                    w, curr_grid, tracks_df, bathy_grid, eddy_provider=eddy_prov, reanalysis_provider=rean_prov
+                ),
+            )
+            for w in cal_wrecks
         ]
         blind_enriched: List[Tuple[PairedFoundWreck, Dict[str, float]]] = [
-            (w, _resolve_wreck_environment(w, curr_grid, tracks_df, bathy_grid)) for w in blind_wrecks
+            (
+                w,
+                _resolve_wreck_environment(
+                    w, curr_grid, tracks_df, bathy_grid, eddy_provider=eddy_prov, reanalysis_provider=rean_prov
+                ),
+            )
+            for w in blind_wrecks
         ]
         sps_samples = [(w, e) for w, e in enriched if w.anchor_type == "sps"]
         lkp_samples = [(w, e) for w, e in enriched if w.anchor_type == "lkp"]
@@ -514,10 +577,19 @@ class InverseBacktrackModel:
             if sps_depth_ratios:
                 self.sps_sigma_per_depth_m = float(np.clip(np.median(sps_depth_ratios), 0.15, 1.5))
 
-        # 2. Fit universal windage & current parameters on LKP pairs
+        # 2. Fit shared universal windage & current parameters + partially pooled timber/sail multiplier
         self.c_curr, self.k_windage, self.deflection_deg = _fit_surface_parameters(
             lkp_samples, beta_sub=self.beta_subsurface
         )
+        sail_samples = [(w, e) for w, e in lkp_samples if not w.profile.is_modern and w.profile.mast_count > 0]
+        if sail_samples:
+            _, k_sail_raw, _ = _fit_surface_parameters(sail_samples, beta_sub=self.beta_subsurface, ridge_alpha=0.60)
+            kappa_pool = 6.0
+            omega_sail = len(sail_samples) / (len(sail_samples) + kappa_pool)
+            raw_ratio = k_sail_raw / max(1e-5, self.k_windage)
+            self.timber_sail_windage_mult = float(np.clip(1.0 + omega_sail * (raw_ratio - 1.0), 0.80, 1.25))
+        else:
+            self.timber_sail_windage_mult = 1.0
 
         # 3. Strict Leave-One-Wreck-Out Cross-Validation (LOOCV) on LKP pairs
         lkp_zero_errs_km: List[float] = []
@@ -607,9 +679,10 @@ class InverseBacktrackModel:
             "blind_holdout_n": len(blind_enriched),
             "sps_pairs": len(sps_samples),
             "lkp_pairs": len(lkp_samples),
-            "c_curr": round(self.c_curr, 4),
-            "k_windage": round(self.k_windage, 4),
-            "deflection_deg": round(self.deflection_deg, 2),
+             "c_curr": round(self.c_curr, 4),
+             "k_windage": round(self.k_windage, 4),
+             "timber_sail_windage_mult": round(self.timber_sail_windage_mult, 4),
+             "deflection_deg": round(self.deflection_deg, 2),
             "beta_subsurface": round(self.beta_subsurface, 4),
             "sps_median_offset_km": round(float(np.median(sps_offsets_m)) / 1000.0, 2) if sps_offsets_m else 0.0,
             "lkp_naive_zero_mean_err_km": round(float(np.mean(lkp_zero_errs_km)), 2) if lkp_zero_errs_km else 0.0,
@@ -637,6 +710,7 @@ class InverseBacktrackModel:
             "sps_sigma_base_m": self.sps_sigma_base_m,
             "sps_sigma_per_depth_m": self.sps_sigma_per_depth_m,
             "lkp_sigma_per_hour_m": self.lkp_sigma_per_hour_m,
+            "timber_sail_windage_mult": self.timber_sail_windage_mult,
             "metrics": self.metrics,
         }
         joblib.dump(payload, out)

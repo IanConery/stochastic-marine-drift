@@ -30,7 +30,7 @@ flowchart TD
 ```
 
 ### Roles of Inverse Backtracking
-1. **Cross-Century Calibration Transfer (`inverse_backtracker.py`)**: Fits empirical windage scaling (`k_windage = 0.0335`), current coupling (`c_curr = 0.3914`), crosswind deflection (`+7.26°`), and subsurface descent scaling (`beta_subsurface = 0.8359`) on 21 non-benchmark, non-holdout discovered wrecks (`14 SPS` + `7 LKP`) parameterized by universal above-water windage area ($A_{\text{above}}$), below-water hull area ($A_{\text{below}}$), and displacement mass.
+1. **Cross-Century Calibration Transfer (`inverse_backtracker.py`)**: Fits empirical windage scaling (`k_windage = 0.0212`, `timber_sail_windage_mult = 0.9695`), current coupling (`c_curr = 0.2786`), crosswind deflection (`+10.30°`), and subsurface descent scaling (`beta_subsurface = 0.8360`) on 21 non-benchmark, non-holdout discovered wrecks (`14 SPS` + `7 LKP`) parameterized by universal above-water windage area ($A_{\text{above}}$), below-water hull area ($A_{\text{below}}$), and displacement mass.
 2. **Closed-Loop Forward Verification (`score_seafloor_grid`)**: Scores every candidate seafloor grid cell by how consistently it backtracks onto the reported archival LKP/SPS under local forcing and hull windage, providing physical constraint even when zero downstream debris was recovered.
 3. **Downstream Evidence Closure (`backtrack.py`, `bidirectional_search.py`)**: Traces independent post-loss sightings (debris, lifeboats, survivor landings) backward in time over coastline-blocked bathymetry and intersects the resulting cloud with the forward seafloor distribution via 2D Gaussian KDE.
 4. **Supervised Survival Label Extraction (`retrain_pipeline.py`)**: Traces confirmed seafloor wrecks backward through multi-depth current vectors to sample Surface Point of Sink (SPS) conditions for foundering model training.
@@ -59,8 +59,8 @@ Simulates discrete maritime transitions under severe weather:
 
 Fits an interpretable physical inverse model on `data/paired_found_wrecks.json` (`39` provenance-verified wrecks: `21` calibration pairs [`14 SPS` + `7 LKP`], `10` withheld `curated_benchmark` pairs, and `8` withheld ERA5-forced NOAA AWOIS `blind_holdout` pairs, evaluating environmental forcing strictly at the anchor position):
 * **Subsurface (`SPS`) Offset Calibration**: Isolates depth-scaled vertical descent drift and reporting uncertainty (`sps_median_offset_km = 1.27 km`).
-* **Surface Windage (`LKP`) Calibration**: Learns universal windage coefficient `k_windage = 0.0335` scaled by $\sqrt{A_{\text{above}}/A_{\text{below}}}$ with Leave-One-Wreck-Out CV (`3.53 km` median / `4.34 km` mean vs. `6.66 km` naive zero-drift).
-* **Cross-Century Transfer Validation**: Trained strictly on 20th-century steel ships (`modern_20c`) and tested blind on non-benchmark pre-1900 vessels, lowering mean error from `5.57 km` to `4.98 km`.
+* **Surface Windage (`LKP`) Calibration**: Learns universal windage coefficient `k_windage = 0.0212` (`timber_sail_windage_mult = 0.9695`) scaled by $\sqrt{A_{\text{above}}/A_{\text{below}}}$ with Leave-One-Wreck-Out CV (`2.30 km` median / `4.61 km` mean vs. `6.66 km` naive zero-drift) and `1.64 km` blind holdout backtrack error.
+* **Cross-Century Transfer Validation**: Trained strictly on 20th-century steel ships (`modern_20c`) and tested blind on non-benchmark pre-1900 vessels, lowering mean error from `5.57 km` to `5.03 km`.
 
 ---
 
@@ -114,7 +114,7 @@ Two-layer Graph Attention Network (`GATConv`) over offshore-routed historical Ca
 ## 9. Historical, Blind Holdout & Missing-Wreck Search (`bidirectional_search.py`, `validation.py`)
 
 Couples `ForwardDriftSimulator`, `InverseBacktrackModel`, `ReverseLagrangianBacktracker`, `PhysicsInformedNeuralODE`, and `DynamicFounderingModel` over NOAA ETOPO 2022 30s, Natural Earth 10m vector coastlines, NOAA AOML monthly currents, HYCOM GLBy0.08 3D multi-depth currents, harmonic shelf tides, and moving NOAA IBTrACS tracks, extracting non-rectangular 50%/80%/95% HPD contour polygons via `contourpy`:
-* **10 Documented Wrecks (1622–2015, withheld from inverse calibration)**: 90.0% 95%-containment (9/10), 90.0% 80%-containment (9/10), 60.0% 50%-containment (6/10), 89.4% mean SAR, 77.6% seafloor termination, and 6.09 km mean centroid error.
+* **10 Documented Wrecks (1622–2015, withheld from inverse calibration)**: 90.0% 95%-containment (9/10), 80.0% 80%-containment (8/10), 50.0% 50%-containment (5/10), 89.1% mean SAR, 84.0% seafloor termination, and 5.49 km mean centroid error.
 * **8 Strictly Blind Out-of-Sample NOAA AWOIS Holdout Wrecks (`run_blind_paired_benchmark`)**: High-precision hydrographic survey pairs evaluated with zero parameter tuning, zero downstream debris clues, uniform Tier-2 prior, and date-specific ERA5 winds — 100.0% 95%-containment (8/8), 87.5% 80%-containment (7/8), 87.5% 50%-containment (7/8), 75.6% mean SAR, and 3.83 km mean centroid error.
 * **6 Missing-Wreck Dossiers (`cases/missing/*.yaml`)**: *SS Marine Sulphur Queen* (1963), *1715 Fleet Unfound Consort*, *USS Cyclops* (1918), *USS Sea Hawk* (1919), *HMS Atalanta* (1880), and *SS Sylvia L. Ossa* (1976), exported via `scripts/run_search.py` to GeoJSON and a standalone interactive Leaflet HTML atlas.
 

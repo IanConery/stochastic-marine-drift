@@ -232,6 +232,7 @@ class OceanCurrentGrid:
     max_coastal_search_deg: float = 0.75
     coastal_decay_deg: float = 0.28
     includes_climatological_ekman: bool = True
+    eddy_resolved: bool = False
     _cos_ref: float = field(init=False, repr=False)
     _u_annual: np.ndarray = field(init=False, repr=False)
     _v_annual: np.ndarray = field(init=False, repr=False)
@@ -443,6 +444,10 @@ class OceanCurrentGrid:
         """
         u, v, eu, ev = self.sample_velocity_and_error(lat=lat, lon=lon, month=month)
         spd = math.hypot(u, v)
+        if self.eddy_resolved:
+            # Daily 1/12-deg HYCOM already resolves mesoscale eddies; retain only sub-mesoscale dispersion
+            sub = min(0.11, max(0.035, 0.035 + 0.09 * spd))
+            return sub, sub
         base = min(0.25, max(0.08, 0.07 + 0.22 * spd))
         return max(base, min(0.25, eu)), max(base, min(0.25, ev))
 

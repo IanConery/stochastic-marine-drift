@@ -12,7 +12,7 @@ In addition to era-specific sail archetypes, every `VesselProfile` carries expli
   $$A_{\text{above}} = L \cdot \left(F + H_{\text{super/rig}} \cdot s_{\text{rig}}\right)$$
 * **Below-Water Lateral Hull Area ($A_{\text{below}}$, $\text{m}^2$)**: Submerged keel and lateral hull drag area ($L \cdot T \cdot C_{\text{lat}}$).
 * **Dimensionless Windage Ratio ($\sqrt{A_{\text{above}} / A_{\text{below}}}$)**: Governs equilibrium surface leeway slope under aerodynamic vs. hydrodynamic drag balance (`physics_leeway_slope()`).
-* **Displacement Mass (`displacement_tonnes`) & Slenderness ($L/B$)**: Govern terminal sinking velocity ($w_{\text{term}}$), crosswind divergence, hydrodynamic glide ($L/D$), and structural stability.
+* **Displacement Mass (`displacement_tonnes`), Cargo Density (`cargo_density_class`) & Slenderness ($L/B$)**: Govern terminal sinking velocity ($w_{\text{term}}$, via `effective_terminal_descent_rate`), progressive flooding freeboard/draft evolution (`effective_freeboard_at_flooding`, `effective_draft_at_flooding`, `dynamic_windage_scale`), crosswind divergence, hydrodynamic glide ($L/D$), and mid-water hull breakup.
 
 ---
 

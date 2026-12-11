@@ -17,9 +17,9 @@ Built and validated across the Caribbean, Gulf of Mexico, and Western Atlantic (
 When a ship disappeared in the 17th, 18th, or 19th century—or lost power inside a modern hurricane—records rarely give exact sinking coordinates:
 
 1. **Uncertain Starting Positions**: Colonial logbooks, survivor testimonies, and distress calls rely on dead reckoning under overcast skies, often leaving thousands of square kilometers of open water to search.
-2. **Surface Drift Before Sinking**: A dismasted galleon or disabled steamer does not sink where trouble starts. High upper decks and rigging act like a sail ("windage"), while deep keels catch ocean currents, tides, and storm waves for hours before the hull grounds on a reef or floods and sinks.
-3. **Underwater Drift in Deep Water**: In water 1,000 to 5,000 meters deep, a heavy ship takes 10 to 25 minutes to reach the bottom, gliding laterally and riding subsurface currents hundreds of meters—or several kilometers—away from where it left the surface.
-4. **Centuries of Seafloor Storm Scatter**: In shallow water, heavy ballast stones and cannons anchor near the initial impact point, while passing hurricanes over the next several centuries push lighter hull timbers and artifacts across the seabed.
+2. **Surface Drift Before Sinking**: A dismasted galleon or disabled steamer does not sink where trouble starts. High upper decks and rigging act like a sail ("windage"), while deep keels catch ocean currents, tides, and storm waves for hours—with freeboard shrinking, masts snapping, or bow anchors dragging across shallow approaches—before the hull grounds on a reef or floods and sinks.
+3. **Underwater Drift in Deep Water**: In water 1,000 to 5,000 meters deep, a heavy ship takes 10 to 25 minutes to reach the bottom, gliding laterally (or breaking into bow and stern sections) and riding subsurface eddy currents hundreds of meters—or several kilometers—away from where it left the surface.
+4. **Centuries of Seafloor Storm Scatter & Changing Sea Levels**: In shallow water, heavy ballast stones and cannons anchor near the initial impact point, while passing hurricanes over the next several centuries push lighter hull timbers and artifacts across the seabed—and sea levels 250–400 years ago sat roughly 30 to 40 centimeters lower across shallow coral flats than today.
 
 ---
 
@@ -56,10 +56,10 @@ The figure below compares four elements on real seafloor bathymetry: **(1) the a
 
 | Shipwreck | Depth | Historical Expedition / Prior Search Zone | My 95% Search Zone | My 50% Core Zone | Peak Prediction Error | Takeaway |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| ***SS Central America* (1857)** | `2,200 m` | `~3,626 km²` (`1,400 sq mi`) 1986 side-scan sonar survey box (Columbus-America expedition) | **`646 km²`** | **`138 km²`** | **`8.98 km`** | **5.6× smaller** than the 1986 sonar grid; actual wreck lies inside my 50% core zone |
-| ***Nuestra Señora de Atocha* (1622)** | `17 m` | `~610 km²` Marquesas / Quicksands salvage corridor searched from 1970–1985 (after earlier searches 100+ km east) | **`429 km²`** | **`104 km²`** | **`1.98 km`** | Lands `1.98 km` from the primary ballast mound and captures the northwest Hawk Channel storm-scatter trail |
-| ***El Cazador* (1784)** | `91 m` | `9,690 km²` (`30 nmi`) coastal uncertainty zone; unfound by 1784 Spanish searches, snagged by a trawler in 1993 | **`1,686 km²`** | **`362 km²`** | **`11.31 km`** | Shrinks the open-shelf search area by **`82.6%`** from archival storm and dispatch records alone |
-| ***SS El Faro* (2015)** | `4,694 m` | `~343 km²` (`100 sq nmi`) USNS *Apache* sonar box guided by modern minute-by-minute satellite GPS fixes (`6,735 km²` archival-equivalent circle) | **`635 km²`** | **`141 km²`** | **`11.27 km`** | Using broader archival-style uncertainty rather than modern minute-by-minute GPS, converges on the same deep Bahamas corridor |
+| ***SS Central America* (1857)** | `2,200 m` | `~3,626 km²` (`1,400 sq mi`) 1986 side-scan sonar survey box (Columbus-America expedition) | **`613 km²`** | **`144 km²`** | **`8.59 km`** | **5.9× smaller** than the 1986 sonar grid; actual wreck lies inside my 80% & 95% search zones |
+| ***Nuestra Señora de Atocha* (1622)** | `17 m` | `~610 km²` Marquesas / Quicksands salvage corridor searched from 1970–1985 (after earlier searches 100+ km east) | **`452 km²`** | **`109 km²`** | **`3.64 km`** | Lands `3.64 km` from the primary ballast mound (inside my 50% core) and captures the Hawk Channel storm-scatter trail |
+| ***El Cazador* (1784)** | `91 m` | `9,690 km²` (`30 nmi`) coastal uncertainty zone; unfound by 1784 Spanish searches, snagged by a trawler in 1993 | **`1,633 km²`** | **`368 km²`** | **`6.44 km`** | Shrinks the open-shelf search area by **`83.2%`** and places the wreck inside my 50% core zone |
+| ***SS El Faro* (2015)** | `4,694 m` | `~343 km²` (`100 sq nmi`) USNS *Apache* sonar box guided by modern minute-by-minute satellite GPS fixes (`6,735 km²` archival-equivalent circle) | **`526 km²`** | **`116 km²`** | **`9.30 km`** | Using daily 3D HYCOM eddy currents with broader archival-style uncertainty, overlaps *Apache*'s deep Bahamas corridor (`-92.2%` area) |
 
 ---
 
@@ -74,8 +74,8 @@ Modern 20th- and 21st-century shipwrecks often have **both** a confirmed hydrogr
 </p>
 
 * **Rapid-Plunge `SPS` Wrecks (`18` wrecks, `9 m` to `1,524 m` depth)**: When a vessel sinks rapidly at a reported surface fix (green markers in Panel A, including *U-166* and *SS Robert E. Lee* nearly a mile deep in the Gulf of Mexico), the horizontal gap between the surface report and the seafloor wreck combines underwater current/glide drift during the plunge with surface-fix uncertainty (median offset `1.27 km`; `16 of 18` sit inside the calibrated 95% subsurface envelope).
-* **Surface-Drifting Losses**: When a disabled ship drifts for hours before sinking (blue circles vs. orange backtracked triangles in Panel A, and paired bars in Panel B), rewinding from the seafloor wreck using hull windage and ocean physics cuts surface-origin reconstruction error by **`35%` out-of-sample** (`6.66 km` down to `4.34 km` mean / `3.53 km` median across calibration Leave-One-Wreck-Out testing, and `23.1 km` down to `5.4 km` on deep-water *HMS Bounty*).
-* **Cross-Century Transfer**: Training the inverse model strictly on 20th-century steel ships and testing it blind on pre-1900 wooden and iron sailing vessels reduces surface-origin error (`5.57 km` $\rightarrow$ `4.98 km`) without adjusting a single historical parameter.
+* **Surface-Drifting Losses**: When a disabled ship drifts for hours before sinking (blue circles vs. orange backtracked triangles in Panel A, and paired bars in Panel B), rewinding from the seafloor wreck using hull windage, daily eddy currents, and sub-daily winds cuts median out-of-sample surface-origin error by **`65%`** (`6.66 km` naive baseline down to **`2.30 km` median / `4.61 km` mean** across Leave-One-Wreck-Out testing, and `23.1 km` down to `4.2 km` on deep-water *HMS Bounty*).
+* **Cross-Century Transfer**: Training the inverse model strictly on 20th-century steel ships and testing it blind on pre-1900 wooden and iron sailing vessels reduces surface-origin error (`5.57 km` $\rightarrow$ `5.03 km`) without adjusting a single historical parameter.
 
 ---
 
@@ -88,10 +88,10 @@ Across both historical shipwrecks and modern instrumented ocean buoys, every mod
 </p>
 
 * **10 Withheld Historical Shipwrecks (1622–2015)**:
-  * **9 out of 10 (`90%`)** actual wreck sites fall inside my 95% search zone (and 9 out of 10 inside the tighter 80% zone; 6 out of 10 inside the 50% core). The single boundary miss, *Urca de Lima* (1715), landed in 4 meters of surf just `2.59 km` shoreward of my narrow `169 km²` offshore contour.
-  * Average search area reduction is **`89.4%`** (shrinking thousands of square kilometers down to surveyable corridors), with an average peak distance error of **`6.09 km`**.
+  * **9 out of 10 (`90%`)** actual wreck sites fall inside my 95% search zone (8 out of 10 inside the 80% zone; 5 out of 10 inside the 50% core). The single boundary miss, *Urca de Lima* (1715), landed in 4 meters of surf just `2.59 km` shoreward of my narrow `232 km²` offshore contour.
+  * Average search area reduction is **`89.1%`** (shrinking thousands of square kilometers down to surveyable corridors), with an average peak distance error of **`5.49 km`** (every wreck under `9.5 km`).
 * **8 Strictly Blind NOAA Hydrographic Survey Holdouts**:
-  * Tested on 8 high-precision NOAA wire-drag and side-scan sonar wrecks never used during development or tuning, **8 out of 8 (`100%`)** fall inside the 95% search zone (**7 out of 8** inside the 50% core), with an average peak error of **`3.83 km`** and **`75.6%`** search area reduction.
+  * Tested on 8 high-precision NOAA wire-drag and side-scan sonar wrecks never used during development or tuning, **8 out of 8 (`100%`)** fall inside the 95% search zone (**7 out of 8** inside the 50% core), with an average peak error of **`3.81 km`** (`1.64 km` inverse backtrack error) and **`75.6%`** search area reduction.
 * **1,463 Unseen 24-Hour NOAA Ocean Drifter Buoy Tracks (`56` held-out buoys)**:
   * Combining ocean current, wind, and wave physics with residual machine learning (`RandomForest` / `HistGradientBoosting`) lowers 24-hour open-ocean drift error by **`55.2%`** (`21.39 km` $\rightarrow$ **`9.58 km`**, $R^2 = 0.770$).
 
@@ -105,12 +105,12 @@ Running the validated pipeline on six curated dossiers for vessels that remain u
 
 | # | Unfound Vessel | Year | Loss Region | Naive Area | My 95% Search Zone | Area Reduction | Highest-Probability Peak |
 | :-: | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| **1** | ***1715 Plate Fleet Consort*** (*Nieves / El Ciervo*) | 1715 | Treasure Coast shelf, Florida | `5,264 km²` | **`346 km²`** | **`93.4%`** | `27.87°N, 80.45°W` |
-| **2** | ***USS Sea Hawk (SP-2365)*** | 1919 | Florida Keys Hurricane corridor | `6,736 km²` | **`1,854 km²`** | **`72.5%`** | `24.49°N, 81.93°W` |
-| **3** | ***SS Marine Sulphur Queen*** | 1963 | SW Florida Straits / Dry Tortugas slope | `21,820 km²` | **`3,246 km²`** | **`85.1%`** | `24.43°N, 82.85°W` |
-| **4** | ***USS Cyclops (AC-4)*** | 1918 | Northern Puerto Rico Trench approach | `38,832 km²` | **`10,784 km²`** | **`72.2%`** | `19.75°N, 66.67°W` |
-| **5** | ***SS Sylvia L. Ossa*** | 1976 | Sargasso Sea, west of Bermuda | `21,820 km²` | **`2,887 km²`** | **`86.8%`** | `32.23°N, 67.40°W` |
-| **6** | ***HMS Atalanta*** | 1880 | North Atlantic / Bermuda gale corridor | `32,596 km²` | **`9,373 km²`** | **`71.2%`** | `32.67°N, 64.02°W` |
+| **1** | ***1715 Plate Fleet Consort*** (*Nieves / El Ciervo*) | 1715 | Treasure Coast shelf, Florida | `5,215 km²` | **`390 km²`** | **`92.5%`** | `27.89°N, 80.42°W` |
+| **2** | ***USS Sea Hawk (SP-2365)*** | 1919 | Florida Keys Hurricane corridor | `6,735 km²` | **`1,944 km²`** | **`71.1%`** | `24.47°N, 81.86°W` |
+| **3** | ***SS Marine Sulphur Queen*** | 1963 | SW Florida Straits / Dry Tortugas slope | `21,820 km²` | **`3,615 km²`** | **`83.4%`** | `24.47°N, 83.02°W` |
+| **4** | ***USS Cyclops (AC-4)*** | 1918 | Northern Puerto Rico Trench approach | `38,791 km²` | **`7,253 km²`** | **`81.3%`** | `19.80°N, 66.63°W` |
+| **5** | ***SS Sylvia L. Ossa*** | 1976 | Sargasso Sea, west of Bermuda | `21,820 km²` | **`2,675 km²`** | **`87.7%`** | `32.07°N, 67.44°W` |
+| **6** | ***HMS Atalanta*** | 1880 | North Atlantic / Bermuda gale corridor | `32,596 km²` | **`9,606 km²`** | **`70.5%`** | `32.61°N, 63.99°W` |
 
 > *Note: If you use these search coordinates to go out and actually find one of these ships, don't forget to kick me a finder's fee.*
 

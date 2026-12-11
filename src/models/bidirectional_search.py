@@ -13,7 +13,7 @@ Couples:
      Search Area Reduction (SAR %) for both historical validation and missing shipwreck search.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -60,11 +60,19 @@ from src.modules.data_loaders import (
     resolve_data_path,
 )
 from src.modules.deep_water import simulate_3d_descent
+from src.modules.eddy_currents import HistoricalEddyCurrentProvider
 from src.modules.extreme_event import (
     StormTrack,
     TropicalCyclone,
     blend_cyclone_and_ambient_wind,
     cyclone_eye_distance_and_rmw_km,
+)
+from src.modules.paleoclimate import EraSearchContext
+from src.modules.reanalysis import (
+    HistoricalReanalysisProvider,
+    SubdailyWindWaveSeries,
+    _compute_directional_swell_and_wind_sea,
+    build_canonical_norte_series,
 )
 from src.modules.stokes import compute_depth_averaged_stokes_drift
 from src.modules.tides import compute_tidal_epoch_hours
@@ -184,6 +192,22 @@ def get_cached_inverse_backtracker(
     model = InverseBacktrackModel.load(path)
     _ENV_CACHE[key] = model
     return model
+
+
+def get_cached_eddy_provider() -> HistoricalEddyCurrentProvider:
+    """Return cached offline-first HistoricalEddyCurrentProvider."""
+    key = "eddy_provider"
+    if key not in _ENV_CACHE:
+        _ENV_CACHE[key] = HistoricalEddyCurrentProvider(allow_network=False)
+    return _ENV_CACHE[key]
+
+
+def get_cached_reanalysis_provider() -> HistoricalReanalysisProvider:
+    """Return cached offline-first HistoricalReanalysisProvider."""
+    key = "reanalysis_provider"
+    if key not in _ENV_CACHE:
+        _ENV_CACHE[key] = HistoricalReanalysisProvider(allow_network=False)
+    return _ENV_CACHE[key]
 
 
 def _parse_month_from_iso(loss_date_iso: Optional[str]) -> Optional[int]:
@@ -772,6 +796,9 @@ class BiDirectionalSearchEngine:
         use_drift_residual: bool = False,
         use_inverse_check: bool = True,
         enable_tides: bool = True,
+        enable_paleoclimate: bool = True,
+        use_daily_eddy_currents: bool = True,
+        use_subdaily_winds: bool = True,
         run_pinn_check: bool = True,
         etopo_path: str | Path = DEFAULT_ETOPO_PATH,
         ibtracs_path: str | Path = DEFAULT_IBTRACS_PATH,
@@ -789,6 +816,9 @@ class BiDirectionalSearchEngine:
         self.use_drift_residual = use_drift_residual
         self.use_inverse_check = use_inverse_check
         self.enable_tides = enable_tides
+        self.enable_paleoclimate = enable_paleoclimate
+        self.use_daily_eddy_currents = use_daily_eddy_currents
+        self.use_subdaily_winds = use_subdaily_winds
         self.run_pinn_check = run_pinn_check
         self.etopo_path = etopo_path
         self.ibtracs_path = ibtracs_path
@@ -891,6 +921,86 @@ class BiDirectionalSearchEngine:
         coast_mask = get_cached_coastline_mask() if self.use_real_etopo else None
         hycom_3d = get_cached_hycom_3d_grid() if self.use_real_currents else None
 
+        # Resolve Two-Axis Chronological Era & Paleoclimate Context
+        is_observed_ibtracs = storm_source.startswith("noaa_ibtracs")
+        era_ctx = EraSearchContext.from_year_and_location(
+            year=year,
+            lat=lkp_lat,
+            lon=lkp_lon,
+            month=resolved_month,
+            is_observed_storm=is_observed_ibtracs,
+            enable_paleoclimate=self.enable_paleoclimate,
+        )
+
+        # Apply Little Ice Age SST Potential-Intensity scaling to pre-1860 tropical hurricane analogs
+        if (
+            self.enable_paleoclimate
+            and isinstance(storm, TropicalCyclone)
+            and era_ctx.cyclone_analog_wind_scale < 0.999
+        ):
+            storm = replace(storm, v_max_m_s=round(storm.v_max_m_s * era_ctx.cyclone_analog_wind_scale, 2))
+
+        # Piece A: Eddy-Resolving Daily 3D Ocean Currents (1993+) vs. Historical Meander Ensemble (<1993)
+        use_meander = False
+        if self.use_real_currents and current_source is None:
+            if self.use_daily_eddy_currents and era_ctx.use_daily_eddy_currents and loss_date_iso:
+                eddy_patch = get_cached_eddy_provider().get_patch(lkp_lat, lkp_lon, loss_date_iso)
+                if eddy_patch is not None:
+                    curr_src, hycom_3d = eddy_patch.to_surface_and_3d_grids()
+                    curr_label = eddy_patch.source
+            if not getattr(curr_src, "eddy_resolved", False) and era_ctx.use_meander_ensemble:
+                use_meander = True
+
+        # Piece B: Sub-Daily Time-Varying Frontal Winds & Lagged Directional Swell
+        # Applied when no parametric/IBTrACS cyclone vortex is already rotating the wind field
+        subdaily_series: Optional[SubdailyWindWaveSeries] = None
+        if self.use_subdaily_winds and loss_date_iso and storm is None:
+            if era_ctx.use_subdaily_reanalysis_winds:
+                raw_ser = get_cached_reanalysis_provider().get_subdaily_series(
+                    lkp_lat,
+                    lkp_lon,
+                    loss_date_iso,
+                    duration_hours=max(18.0, drift_duration_hours + 12.0),
+                )
+                if raw_ser is not None:
+                    dossier_spd = math.hypot(u10_wind_m_s, v10_wind_m_s)
+                    in_idx = [i for i, h in enumerate(raw_ser.hours) if 0.0 <= h <= max(2.0, drift_duration_hours)]
+                    chk_idx = in_idx if in_idx else list(range(len(raw_ser.hours)))
+                    max_ser_spd = max(math.hypot(raw_ser.u10_m_s[i], raw_ser.v10_m_s[i]) for i in chk_idx)
+                    if len(loss_date_iso.strip()) <= 10 and dossier_spd > 6.0 and max_ser_spd < 0.65 * dossier_spd:
+                        # Date-only report landed after gale peak: preserve dossier gale mean + reanalysis rotation
+                        du = u10_wind_m_s - float(np.mean([raw_ser.u10_m_s[i] for i in chk_idx]))
+                        dv = v10_wind_m_s - float(np.mean([raw_ser.v10_m_s[i] for i in chk_idx]))
+                        adj_u = [u + du for u in raw_ser.u10_m_s]
+                        adj_v = [v + dv for v in raw_ser.v10_m_s]
+                        hs_l, tp_l, dir_l, cr_l = _compute_directional_swell_and_wind_sea(raw_ser.hours, adj_u, adj_v)
+                        subdaily_series = SubdailyWindWaveSeries(
+                            source=f"{raw_ser.source}+dossier_gale",
+                            lat=raw_ser.lat,
+                            lon=raw_ser.lon,
+                            date_iso=raw_ser.date_iso,
+                            hours=raw_ser.hours,
+                            u10_m_s=tuple(adj_u),
+                            v10_m_s=tuple(adj_v),
+                            hs_m=tuple(hs_l),
+                            tp_s=tuple(tp_l),
+                            wave_dir_to_deg=tuple(dir_l),
+                            cross_sea_angle_deg=tuple(cr_l),
+                        )
+                    else:
+                        subdaily_series = raw_ser
+            elif resolved_month in (11, 12, 1, 2, 3):
+                sname = getattr(storm, "storm_name", "") if storm is not None else ""
+                if storm is None or ("hurricane" not in sname.lower()):
+                    subdaily_series = build_canonical_norte_series(
+                        base_u10=u10_wind_m_s,
+                        base_v10=v10_wind_m_s,
+                        duration_hours=drift_duration_hours,
+                        lat=lkp_lat,
+                        lon=lkp_lon,
+                        date_iso=loss_date_iso,
+                    )
+
         env = EnvironmentalConditions(
             u10_wind_m_s=u10_wind_m_s,
             v10_wind_m_s=v10_wind_m_s,
@@ -910,6 +1020,10 @@ class BiDirectionalSearchEngine:
             active_cyclone=storm,
             deep_current_u_m_s=deep_current_u_m_s,
             deep_current_v_m_s=deep_current_v_m_s,
+            loss_year=year,
+            enable_paleoclimate=self.enable_paleoclimate,
+            enable_meander_ensemble=use_meander,
+            subdaily_wind_series=subdaily_series,
         )
 
         # 2. Forward Monte Carlo Drift Simulation (genuinely grounds on real ETOPO1 reefs or founders + 3D descent)

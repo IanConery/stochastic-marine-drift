@@ -36,6 +36,7 @@ class VesselDimensionsSpec(BaseModel):
     is_modern: bool = False
     mast_count: int = Field(default=3, ge=0)
     rig_type: Literal["square", "fore_and_aft", "unmasted_power"] = "square"
+    cargo_density_class: Literal["light_buoyant", "standard_mixed", "dense_bullion_ore"] = "standard_mixed"
 
     def to_vessel_profile(self, class_name: str) -> VesselProfile:
         """Build a calibrated VesselProfile from explicit dimensions or a named preset."""
@@ -68,6 +69,7 @@ class VesselDimensionsSpec(BaseModel):
                 "is_modern": ("is_modern", self.is_modern),
                 "mast_count": ("mast_count", self.mast_count),
                 "rig_type": ("rig_type", RigType(self.rig_type)),
+                "cargo_density_class": ("cargo_density_class", self.cargo_density_class),
             }
             for src_key in explicit:
                 if src_key in field_map:
@@ -103,6 +105,7 @@ class VesselDimensionsSpec(BaseModel):
             is_modern=self.is_modern,
             mast_count=self.mast_count,
             rig_type=RigType(self.rig_type),
+            cargo_density_class=self.cargo_density_class,
         )
 
 

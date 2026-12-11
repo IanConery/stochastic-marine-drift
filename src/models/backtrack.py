@@ -50,6 +50,7 @@ class BacktrackParticle:
     v_current_anom: float = 0.0
     u_wind_anom: float = 0.0
     v_wind_anom: float = 0.0
+    meander_shift_km: float = 0.0
 
 
 @dataclass
@@ -408,7 +409,7 @@ class ReverseLagrangianBacktracker:
             raise ValueError(f"total_hours must be strictly positive, got {total_hours}")
 
         particles: List[BacktrackParticle] = []
-        w_term = self.profile.terminal_descent_rate_m_s
+        w_term = self.profile.effective_terminal_descent_rate()
         base_ascent_time_s = seafloor_depth_m / w_term
 
         # Vertical ascent backtrack from seafloor to Surface Point of Sink (SPS),
@@ -423,12 +424,19 @@ class ReverseLagrangianBacktracker:
 
             u_anom = 0.0
             v_anom = 0.0
+            meander_km = (
+                float(np.clip(self.rng.normal(0.0, 18.0), -34.0, 34.0))
+                if getattr(env, "enable_meander_ensemble", False)
+                else 0.0
+            )
             if isinstance(env.current_source, OceanCurrentGrid):
                 sig_u, sig_v = env.sample_eddy_std(p_seafloor_lat, p_seafloor_lon)
                 u_anom = float(self.rng.normal(0.0, sig_u))
                 v_anom = float(self.rng.normal(0.0, sig_v))
 
-            u_surf_p, v_surf_p = env.sample_ocean_current(p_seafloor_lat, p_seafloor_lon)
+            u_surf_p, v_surf_p = env.sample_ocean_current(
+                p_seafloor_lat, p_seafloor_lon, meander_shift_km=meander_km
+            )
             u_surf_p += u_anom
             v_surf_p += v_anom
 
@@ -486,6 +494,7 @@ class ReverseLagrangianBacktracker:
                 trajectory=[(0.0, sps_lat, sps_lon)],
                 u_current_anom=u_anom,
                 v_current_anom=v_anom,
+                meander_shift_km=meander_km,
             )
             particles.append(p)
 
@@ -507,8 +516,11 @@ class ReverseLagrangianBacktracker:
             u_wp: float,
             v_wp: float,
             cyc_ws: float,
+            syn_hs: Optional[float] = None,
+            syn_tp: Optional[float] = None,
+            syn_wdir: Optional[float] = None,
         ) -> Tuple[float, float]:
-            u_geo, v_geo = env.sample_ocean_current(lat_q, lon_q)
+            u_geo, v_geo = env.sample_ocean_current(lat_q, lon_q, meander_shift_km=part.meander_shift_km)
             u_res, v_res = env.sample_residual_velocity(
                 lat=lat_q,
                 lon=lon_q,
@@ -527,13 +539,15 @@ class ReverseLagrangianBacktracker:
                 include_ekman=True,
                 current_includes_clim_ekman=env.current_includes_clim_ekman,
             )
-            hs_b = env.wave_height_hs_m
-            tp_b = env.wave_period_tp_s
+            hs_b = syn_hs if syn_hs is not None else env.wave_height_hs_m
+            tp_b = syn_tp if syn_tp is not None else env.wave_period_tp_s
             wspd_b = math.hypot(u_wp, v_wp)
             if env.active_cyclone is not None and wspd_b > 15.0:
                 hs_b = max(hs_b, min(14.5, 0.22 * wspd_b))
                 tp_b = max(tp_b, min(15.0, 4.4 * (hs_b ** 0.42)))
                 _, wdir_b = wind_speed_and_direction(u_wp, v_wp)
+            elif syn_wdir is not None:
+                wdir_b = syn_wdir
             elif env.wave_direction_deg is not None:
                 wdir_b = env.wave_direction_deg
             else:
@@ -563,9 +577,10 @@ class ReverseLagrangianBacktracker:
                     p.u_current_anom = step_ou_process(p.u_current_anom, dt_step, ou_tau_s, sig_u, rng=self.rng)
                     p.v_current_anom = step_ou_process(p.v_current_anom, dt_step, ou_tau_s, sig_v, rng=self.rng)
 
-                # 1. Sample perturbed surface wind with radial cyclone blending & correlated wind OU (C5, H7)
-                u_wind = env.u10_wind_m_s
-                v_wind = env.v10_wind_m_s
+                # 1. Sample time-varying synoptic wind/swell with radial cyclone blending & correlated wind OU
+                u_syn, v_syn, syn_hs, syn_tp, syn_wdir, _ = env.sample_synoptic_wind_and_waves(t_curr_h)
+                u_wind = u_syn
+                v_wind = v_syn
                 cyc_wspd = 0.0
                 if env.active_cyclone is not None:
                     u_cyc, v_cyc, _ = env.sample_cyclone_wind(p.current_lat, p.current_lon, elapsed_hours=t_curr_h)
@@ -575,7 +590,7 @@ class ReverseLagrangianBacktracker:
                     )
                     if eye_info is not None:
                         u_wind, v_wind = blend_cyclone_and_ambient_wind(
-                            env.u10_wind_m_s, env.v10_wind_m_s, u_cyc, v_cyc, eye_info[0], eye_info[1]
+                            u_syn, v_syn, u_cyc, v_cyc, eye_info[0], eye_info[1]
                         )
 
                 base_wspd = math.hypot(u_wind, v_wind)
@@ -596,7 +611,16 @@ class ReverseLagrangianBacktracker:
 
                 # 2. RK2 (Midpoint) Reverse Step
                 u_fwd1, v_fwd1 = _eval_fwd_vel(
-                    p.current_lat, p.current_lon, t_curr_h, p, u_wind_pert, v_wind_pert, cyc_wspd
+                    p.current_lat,
+                    p.current_lon,
+                    t_curr_h,
+                    p,
+                    u_wind_pert,
+                    v_wind_pert,
+                    cyc_wspd,
+                    syn_hs=syn_hs,
+                    syn_tp=syn_tp,
+                    syn_wdir=syn_wdir,
                 )
                 spd1 = math.hypot(u_fwd1, v_fwd1)
                 if spd1 > self.max_velocity_ms:
@@ -610,22 +634,38 @@ class ReverseLagrangianBacktracker:
                 mid_lat = p.current_lat + mid_dlat
                 mid_lon = p.current_lon + mid_dlon
 
+                u_syn_m, v_syn_m, syn_hs_m, syn_tp_m, syn_wdir_m, _ = env.sample_synoptic_wind_and_waves(t_mid_h)
                 if env.active_cyclone is not None:
                     u_cm, v_cm, _ = env.sample_cyclone_wind(mid_lat, mid_lon, elapsed_hours=t_mid_h)
                     cyc_wspd_m = math.hypot(u_cm, v_cm)
                     eye_mid = cyclone_eye_distance_and_rmw_km(env.active_cyclone, mid_lat, mid_lon, elapsed_hours=t_mid_h)
                     if eye_mid is not None:
                         u_bm, v_bm = blend_cyclone_and_ambient_wind(
-                            env.u10_wind_m_s, env.v10_wind_m_s, u_cm, v_cm, eye_mid[0], eye_mid[1]
+                            u_syn_m, v_syn_m, u_cm, v_cm, eye_mid[0], eye_mid[1]
                         )
                     else:
-                        u_bm, v_bm = env.u10_wind_m_s, env.v10_wind_m_s
+                        u_bm, v_bm = u_syn_m, v_syn_m
                     u_wm = u_bm + gust_du
                     v_wm = v_bm + gust_dv
+                elif getattr(env, "subdaily_wind_series", None) is not None:
+                    u_wm = u_syn_m + gust_du
+                    v_wm = v_syn_m + gust_dv
+                    cyc_wspd_m = cyc_wspd
                 else:
                     u_wm, v_wm, cyc_wspd_m = u_wind_pert, v_wind_pert, cyc_wspd
 
-                u_fwd, v_fwd = _eval_fwd_vel(mid_lat, mid_lon, t_mid_h, p, u_wm, v_wm, cyc_wspd_m)
+                u_fwd, v_fwd = _eval_fwd_vel(
+                    mid_lat,
+                    mid_lon,
+                    t_mid_h,
+                    p,
+                    u_wm,
+                    v_wm,
+                    cyc_wspd_m,
+                    syn_hs=syn_hs_m,
+                    syn_tp=syn_tp_m,
+                    syn_wdir=syn_wdir_m,
+                )
 
                 # 3. Bayesian Speed Bounding (clip reverse vector to V_max)
                 fwd_speed = math.hypot(u_fwd, v_fwd)

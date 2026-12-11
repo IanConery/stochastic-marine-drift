@@ -14,8 +14,8 @@ All environmental grids, cyclone records, ocean drifter trajectories, and multi-
 | **Archival Historical Vessel Cohort** | Wikimedia XML archive + structured Qwen 3.6 27B extraction & NOAA enrichment | 1500s–2020s regional casualties & near-misses | `783` vessels (`642` NOAA-enriched: `227` Tier-1 coordinates + `415` gazetteer Tiers 2–3; `124` survived near-misses) | Pre-loss foundering hazard retraining, casualty-fate classification, automated dossier lookup |
 | **Paired Found-Wreck Calibration Catalog** | NOAA AWOIS survey histories (`positionQu=High`), BOEM ROV surveys, NTSB/USCG reports, colonial depositions ([`data/paired_found_wrecks.json`](../data/paired_found_wrecks.json)) | 1622–2021 discovered wrecks with paired surface & seafloor positions | `39` provenance-cited wrecks (`21` calibration [`14 SPS` + `7 LKP`], `10` withheld benchmarks, `8` withheld blind holdouts) | Cross-century windage & descent calibration, Leave-One-Wreck-Out CV, blind localization holdout testing |
 | **Bathymetry & Vector Coastlines** | NOAA NCEI ETOPO 2022 (30s), NOAA ETOPO1 (1m), Natural Earth 10m Land | $8^\circ\text{N}\text{–}36^\circ\text{N}$, $99^\circ\text{W}\text{–}54^\circ\text{W}$ | `30` arc-sec ($\approx 925\text{ m}$), `1` arc-min, and `692` vector land/island polygons | Under-keel reef grounding, vector island blocking, 3D descent floor, bathymetric slope & coast-distance covariates |
-| **Surface & 3D Ocean Currents** | NOAA AOML Global Drifter Program & HYCOM GLBy0.08 | Monthly surface climatology + 10-level baroclinic 3D grid ($0\text{–}4,000\text{ m}$) | `0.25°` monthly surface + `0.08°` ($\approx 9\text{ km}$) 3D vertical shear | Background surface currents, mesoscale eddy dispersion, 3D water-column descent & ascent drift |
-| **Historical Atmospheric Reanalysis** | Open-Meteo ERA5 Archive (1940–present) & NOAA 20CRv3 OPeNDAP (1836–1939) | Date- and coordinate-specific historical snapshots | Hourly (ERA5) / daily (20CRv3) 10 m wind $(u_{10}, v_{10})$, sea-level pressure & wind-sea | Synoptic wind & wave forcing for paired wrecks, blind AWOIS holdouts, and drafted YAML dossiers |
+| **Surface & 3D Ocean Currents** | HYCOM GOFS 3.1 / GLBy0.08 Reanalysis, NOAA PSL GODAS & NOAA AOML GDP | Daily 3D eddy-resolving patches (`1993+`) + `0.25°` monthly climatology + 10-level baroclinic 3D grid (`0–4,000 m`) | `0.08°` ($\approx 8\text{ km}$) daily 3D eddies + `0.25°` monthly + pre-1993 jet-meander ensembles | Eddy-resolving daily drift (`1993+`), boundary-jet meander realizations, 3D water-column descent & ascent |
+| **Historical Atmospheric Reanalysis** | Open-Meteo ERA5 Archive (1940–present) & NOAA 20CRv3 OPeNDAP (1836–1939) | Sub-daily wind sequences & directional swell memory | Hourly (ERA5) / 3-hourly & daily (20CRv3) 10 m wind $(u_{10}(t), v_{10}(t))$, pressure & lagged swell | Sub-daily frontal wind rotation, crossed-sea wave steepness, and forcing for paired wrecks & dossiers |
 | **Tropical Cyclone Best Tracks** | NOAA NCEI IBTrACS v04r01 (North Atlantic) | 1851–2026 (`1,936` regional storms, `76,457` fixes) | 6-hourly track positions, central pressure, maximum wind & radius + `2,110` monthly ACE rows | Moving Holland `StormTrack` vortices, multi-century seafloor storm dispersal, `ARMA`/`SARIMA` forecasting |
 | **Lagrangian Ocean Drifters** | NOAA AOML Global Drifter Program (`drifter_6hour_qc`) | 2023–2025 regional buoy trajectories | `145,820` 6-hourly QC fixes $\rightarrow$ `6,004` non-overlapping 24h drift legs across `226` buoys | Causal drift physics benchmarking, scenario weighting, buoy-grouped residual ML |
 
@@ -46,35 +46,35 @@ Evaluated via [`src/models/validation.py`](../src/models/validation.py) (`num_pa
 
 * **Aggregate Summary (`N = 10` withheld wrecks)**:
   * **95% HPD Containment**: **9 / 10 (`90.0%`)**
-  * **80% HPD Containment**: **9 / 10 (`90.0%`)**
-  * **50% HPD Containment**: **6 / 10 (`60.0%`)**
-  * **Mean Search Area Reduction (SAR)**: **`89.4%`** (minimum `82.6%`)
-  * **Mean Peak (MAP) Localization Error**: **`6.09 km`**
-  * **Mean Seafloor Termination Rate**: **`77.6%`**
+  * **80% HPD Containment**: **8 / 10 (`80.0%`)**
+  * **50% HPD Containment**: **5 / 10 (`50.0%`)**
+  * **Mean Search Area Reduction (SAR)**: **`89.1%`** (minimum `83.2%`)
+  * **Mean Peak (MAP) Localization Error**: **`5.49 km`**
+  * **Mean Seafloor Termination Rate**: **`84.0%`**
 
 | Historical Case | Year | Depth (m) | Naive Area ($\text{km}^2$) | Forward 95% ($\text{km}^2$) | Joint 95% ($\text{km}^2$) | Area Reduction (SAR) | Peak Error (km) | In 50% / 80% / 95% HPD | Post-Loss Storm Migration |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| *Nuestra Señora de Atocha* | 1622 | 17 | 4,310.1 | 684.6 | **429.3** | **90.0%** | **1.98** | Yes / Yes / Yes | 1,861 m (`3.6 × 1.5 km`) |
-| *Santa Margarita* | 1622 | 8 | 4,310.1 | 712.6 | **429.9** | **90.0%** | **5.73** | Yes / Yes / Yes | 1,959 m (`3.4 × 1.4 km`) |
-| *Urca de Lima* (1715 Fleet) | 1715 | 4 | 4,310.1 | 620.3 | **168.8** | **96.1%** | **2.59** | No / No / No* | 1,184 m (`2.7 × 1.1 km`) |
-| *HMS Looe* | 1744 | 15 | 2,431.4 | 458.5 | **316.0** | **87.0%** | **7.59** | No / Yes / Yes | 1,551 m (`3.1 × 1.3 km`) |
-| *HMS Fowey* | 1748 | 8 | 2,431.4 | 540.2 | **368.2** | **84.9%** | **5.48** | Yes / Yes / Yes | 1,688 m (`3.2 × 1.3 km`) |
-| *El Cazador* | 1784 | 91 | 9,690.3 | 2,214.0 | **1,685.8** | **82.6%** | **11.31** | No / Yes / Yes | 0 m (below wave base) |
-| *SS Central America* | 1857 | 2,200 | 6,735.5 | 1,052.1 | **645.9** | **90.4%** | **8.98** | Yes / Yes / Yes | 0 m (abyssal plain) |
-| *RMS Rhone* | 1867 | 15 | 2,431.4 | 412.8 | **279.2** | **88.5%** | **2.32** | Yes / Yes / Yes | 842 m (`2.0 × 0.8 km`) |
-| *SS Valbanera* | 1919 | 12 | 5,263.8 | 518.4 | **335.2** | **93.6%** | **3.68** | Yes / Yes / Yes | 1,412 m (`2.8 × 1.1 km`) |
-| *SS El Faro* | 2015 | 4,694 | 6,735.5 | 988.4 | **635.0** | **90.6%** | **11.27** | No / Yes / Yes | 0 m (abyssal plain) |
+| *Nuestra Señora de Atocha* | 1622 | 17 | 4,310.1 | 820.4 | **451.5** | **89.5%** | **3.64** | Yes / Yes / Yes | 1,861 m (`3.6 × 1.5 km`) |
+| *Santa Margarita* | 1622 | 8 | 4,310.1 | 780.5 | **464.0** | **89.2%** | **3.88** | Yes / Yes / Yes | 1,959 m (`3.4 × 1.4 km`) |
+| *Urca de Lima* (1715 Fleet) | 1715 | 4 | 4,310.1 | 741.7 | **232.2** | **94.6%** | **2.59** | No / No / No* | 1,184 m (`2.7 × 1.1 km`) |
+| *HMS Looe* | 1744 | 15 | 2,431.4 | 780.5 | **345.5** | **85.8%** | **5.67** | No / Yes / Yes | 1,551 m (`3.1 × 1.3 km`) |
+| *HMS Fowey* | 1748 | 8 | 2,431.4 | 643.4 | **344.5** | **85.8%** | **7.39** | No / Yes / Yes | 1,688 m (`3.2 × 1.3 km`) |
+| *El Cazador* | 1784 | 91 | 9,690.3 | 2,512.2 | **1,633.2** | **83.2%** | **6.44** | Yes / Yes / Yes | 0 m (below wave base) |
+| *SS Central America* | 1857 | 2,200 | 6,735.5 | 1,211.5 | **613.4** | **90.9%** | **8.59** | No / Yes / Yes | 0 m (abyssal plain) |
+| *RMS Rhone* | 1867 | 15 | 2,431.4 | 739.6 | **277.1** | **88.6%** | **2.65** | Yes / Yes / Yes | 842 m (`2.0 × 0.8 km`) |
+| *SS Valbanera* | 1919 | 12 | 5,263.8 | 777.2 | **480.9** | **90.8%** | **4.76** | Yes / Yes / Yes | 1,412 m (`2.8 × 1.1 km`) |
+| *SS El Faro* | 2015 | 4,694 | 6,735.5 | 1,225.2 | **525.6** | **92.2%** | **9.30** | No / No / Yes | 0 m (abyssal plain) |
 
-*\*Note on Urca de Lima (1715):* The joint posterior concentrates into a narrow `168.8 km²` nearshore surf-zone strip whose peak sits just `2.59 km` seaward of the final shallow beaching site (`4 m` depth off Fort Pierce Inlet).
+*\*Note on Urca de Lima (1715):* The joint posterior concentrates into a narrow `232.2 km²` nearshore surf-zone strip whose peak sits just `2.59 km` seaward of the final shallow beaching site (`4 m` depth off Fort Pierce Inlet).
 
 ### Comparison Against Documented Discovery Expeditions
 
 | Shipwreck | Historical Expedition / Prior Search Zone | Model 95% Search Zone | Model 50% Core Zone | Peak Distance Error | Comparative Context |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| ***SS Central America* (1857)** | `~3,626 km²` (`1,400 sq mi`) 1986 side-scan sonar grid surveyed by Columbus-America Discovery Group (Stone, 1992) | **`645.9 km²`** | **`138.4 km²`** | **`8.98 km`** | Model 95% zone is **5.6× smaller** than the 1986 sonar survey box and contains the `2,200 m` wreck inside the 50% core |
-| ***Nuestra Señora de Atocha* (1622)** | `~610 km²` Marquesas / Hawk Channel / Quicksands salvage corridor searched 1970–1985 (after earlier searches 100+ km east near Matecumbe Key) | **`429.3 km²`** | **`104.0 km²`** | **`1.98 km`** | Concentrates onto the western Marquesas bank within `1.98 km` of the primary ballast mound and reproduces the `~1.9 km` NW Hawk Channel storm scatter |
-| ***El Cazador* (1784)** | `9,690 km²` (`30 nmi`) colonial dead-reckoning zone; unfound by 1784 Spanish coastal searches and discovered accidentally by a trawler in 1993 | **`1,685.8 km²`** | **`362.1 km²`** | **`11.31 km`** | Cuts the open-shelf search area by **`82.6%`** using only the Veracruz-to-New Orleans winter storm approach and hull windage |
-| ***SS El Faro* (2015)** | `~343 km²` (`100 sq nmi`) USNS *Apache* side-scan sonar box guided by modern minute-by-minute SAT-C/VDR GPS fixes (NTSB `MAR-17/01`) | **`635.0 km²`** | **`141.2 km²`** | **`11.27 km`** | Operating with broader archival-grade uncertainty (`2.0 nmi` prior vs. exact GPS telemetry), lands in the same Crooked Island Passage corridor (`90.6%` reduction vs. `25 nmi` circle) |
+| ***SS Central America* (1857)** | `~3,626 km²` (`1,400 sq mi`) 1986 side-scan sonar grid surveyed by Columbus-America Discovery Group (Stone, 1992) | **`613.4 km²`** | **`144.2 km²`** | **`8.59 km`** | Model 95% zone is **5.9× smaller** than the 1986 sonar survey box and contains the `2,200 m` wreck inside the 80% & 95% contours |
+| ***Nuestra Señora de Atocha* (1622)** | `~610 km²` Marquesas / Hawk Channel / Quicksands salvage corridor searched 1970–1985 (after earlier searches 100+ km east near Matecumbe Key) | **`451.5 km²`** | **`109.2 km²`** | **`3.64 km`** | Concentrates onto the western Marquesas bank within `3.64 km` of the primary ballast mound (inside the 50% core) and reproduces the NW Hawk Channel storm scatter |
+| ***El Cazador* (1784)** | `9,690 km²` (`30 nmi`) colonial dead-reckoning zone; unfound by 1784 Spanish coastal searches and discovered accidentally by a trawler in 1993 | **`1,633.2 km²`** | **`367.9 km²`** | **`6.44 km`** | Cuts the open-shelf search area by **`83.2%`** and places the wreck inside the 50% core using winter *Norte* frontal rotation and delta paleobathymetry |
+| ***SS El Faro* (2015)** | `~343 km²` (`100 sq nmi`) USNS *Apache* side-scan sonar box guided by modern minute-by-minute SAT-C/VDR GPS fixes (NTSB `MAR-17/01`) | **`525.6 km²`** | **`115.5 km²`** | **`9.30 km`** | Driven by daily HYCOM GOFS 3.1 3D eddy currents (`2015-10-01T09:00`) with broader archival-grade prior uncertainty, overlaps *Apache*'s corridor (`92.2%` reduction vs. `25 nmi` circle) |
 
 ---
 
@@ -95,14 +95,14 @@ Eight high-precision discovered wrecks from NOAA's Automated Wreck and Obstructi
 Fitted on the `21` non-benchmark, non-holdout calibration wrecks (`14 SPS` + `7 LKP`) in [`data/paired_found_wrecks.json`](../data/paired_found_wrecks.json) via [`src/models/inverse_backtracker.py`](../src/models/inverse_backtracker.py):
 
 * **Learned Universal Parameters**:
-  * Aerodynamic windage coefficient: $k_{\text{windage}} = 0.0335$ (multiplying $R_w = \sqrt{A_{\text{above}}/A_{\text{below}}}$)
-  * Surface current coupling: $c_{\text{curr}} = 0.3914$
-  * Crosswind/Ekman deflection angle: $\theta_{\text{defl}} = +7.26^\circ$ (clockwise right of wind in Northern Hemisphere)
-  * Subsurface descent current scaling: $\beta_{\text{sub}} = 0.8359$
+  * Aerodynamic windage coefficient: $k_{\text{windage}} = 0.0212$ (`timber_sail_windage_mult = 0.9695`, multiplying $R_w = \sqrt{A_{\text{above}}/A_{\text{below}}}$)
+  * Surface current coupling: $c_{\text{curr}} = 0.2786$
+  * Crosswind/Ekman deflection angle: $\theta_{\text{defl}} = +10.30^\circ$ (clockwise right of wind in Northern Hemisphere)
+  * Subsurface descent current scaling: $\beta_{\text{sub}} = 0.8360$
   * Base rapid-plunge SPS uncertainty: $\sigma_{\text{sps},0} = 1,370.2\text{ m}$ (median observed seafloor-to-SPS offset `1.27 km` across `8.5–1,524 m` depth)
 * **Out-of-Sample Surface Origin Reconstruction**:
-  * **Leave-One-Wreck-Out CV (`LKP` calibration pairs)**: Reduces surface-to-seafloor origin error from `6.66 km` (naive zero-drift assumption) to **`4.34 km` mean / `3.53 km` median** (`-34.8%`).
-  * **Cross-Century Transfer (20th-Century Steel $\rightarrow$ Pre-1900 Historical)**: Trained strictly on `modern_20c` steel vessels and evaluated blind on non-benchmark `historical_pre1900` wooden/iron sailing vessels via shared $R_w$ and mass geometry, reducing mean error from `5.57 km` to **`4.98 km`**.
+  * **Leave-One-Wreck-Out CV (`LKP` calibration pairs)**: Reduces surface-to-seafloor origin error from `6.66 km` (naive zero-drift assumption) to **`2.30 km` median / `4.61 km` mean** (`-65.5%` median reduction), and reduces blind holdout backtrack error on the 8 untouched NOAA AWOIS wrecks from `1.80 km` to **`1.64 km`**.
+  * **Cross-Century Transfer (20th-Century Steel $\rightarrow$ Pre-1900 Historical)**: Trained strictly on `modern_20c` steel vessels and evaluated blind on non-benchmark `historical_pre1900` wooden/iron sailing vessels via shared $R_w$ and mass geometry, reducing mean error from `5.57 km` to **`5.03 km`**.
 
 ---
 
@@ -112,12 +112,12 @@ Generated via `python scripts/run_search.py --all-missing --particles 140` (`dat
 
 | Unfound Target | Year | Primary Loss Corridor | Naive Area ($\text{km}^2$) | Model 95% HPD ($\text{km}^2$) | Area Reduction (SAR) | Predicted MAP Peak | Mean Predicted Depth |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| *1715 Plate Fleet Unfound Consort* (*Nieves / El Ciervo*) | 1715 | Treasure Coast barrier shelf, FL | 5,263.8 | **345.6** | **93.4%** | `27.87°N, 80.45°W` | 14 m |
-| *SS Sylvia L. Ossa* | 1976 | West of Bermuda, Sargasso Sea | 21,820.1 | **2,886.8** | **86.8%** | `32.23°N, 67.40°W` | 4,490 m |
-| *SS Marine Sulphur Queen* | 1963 | Southwestern Florida Straits / Dry Tortugas slope | 21,820.1 | **3,246.4** | **85.1%** | `24.43°N, 82.85°W` | 812 m |
-| *USS Sea Hawk (SP-2365)* | 1919 | Florida Keys Category-4 Hurricane corridor | 6,735.5 | **1,854.2** | **72.5%** | `24.49°N, 81.93°W` | 74 m |
-| *USS Cyclops (AC-4)* | 1918 | Northern Puerto Rico Trench / Mona approach | 38,832.1 | **10,783.7** | **72.2%** | `19.75°N, 66.67°W` | 5,180 m |
-| *HMS Atalanta* | 1880 | North Atlantic / Bermuda winter gale corridor | 32,595.5 | **9,372.7** | **71.2%** | `32.67°N, 64.02°W` | 3,867 m |
+| *1715 Plate Fleet Unfound Consort* (*Nieves / El Ciervo*) | 1715 | Treasure Coast barrier shelf, FL | 5,215.3 | **390.3** | **92.5%** | `27.89°N, 80.42°W` | 16 m |
+| *SS Sylvia L. Ossa* | 1976 | West of Bermuda, Sargasso Sea | 21,820.1 | **2,674.9** | **87.7%** | `32.07°N, 67.44°W` | 5,036 m |
+| *SS Marine Sulphur Queen* | 1963 | Southwestern Florida Straits / Dry Tortugas slope | 21,820.1 | **3,614.6** | **83.4%** | `24.47°N, 83.02°W` | 238 m |
+| *USS Cyclops (AC-4)* | 1918 | Northern Puerto Rico Trench / Mona approach | 38,791.3 | **7,252.5** | **81.3%** | `19.80°N, 66.63°W` | 7,716 m |
+| *USS Sea Hawk (SP-2365)* | 1919 | Florida Keys Category-4 Hurricane corridor | 6,734.6 | **1,943.7** | **71.1%** | `24.47°N, 81.86°W` | 162 m |
+| *HMS Atalanta* | 1880 | North Atlantic / Bermuda winter gale corridor | 32,595.5 | **9,606.3** | **70.5%** | `32.61°N, 63.99°W` | 3,952 m |
 
 ---
 

@@ -1,5 +1,6 @@
 """Standard calibrated vessel profiles and hierarchical archetype factories."""
 
+from dataclasses import replace
 from typing import Dict, Literal
 import math
 
@@ -416,6 +417,7 @@ def profile_from_physical_dimensions(
     mast_count: int = 0,
     rig_type: RigType = RigType.UNMASTED_POWER,
     k_windage: float = 0.025,
+    cargo_density_class: Literal["light_buoyant", "standard_mixed", "dense_bullion_ore"] = "standard_mixed",
 ) -> VesselProfile:
     """Construct a VesselProfile directly from universal physical dimensions and weight.
 
@@ -474,6 +476,7 @@ def profile_from_physical_dimensions(
         displacement_tonnes=displacement_tonnes,
         superstructure_or_rig_height_m=superstructure_or_rig_height_m,
         rig_solidity=rig_solidity,
+        cargo_density_class=cargo_density_class,
     )
 
 
@@ -505,28 +508,37 @@ SPANISH_PASSENGER_STEAMER_1919 = profile_from_masts_and_rig(
     class_name="passenger_steamer_1919",
 )
 
-USN_COLLIER_1918 = profile_from_masts_and_rig(
-    mast_count=0,
-    rig_type=RigType.UNMASTED_POWER,
-    is_modern=True,
-    tonnage=19360.0,
-    class_name="proteus_class_collier_1918",
+USN_COLLIER_1918 = replace(
+    profile_from_masts_and_rig(
+        mast_count=0,
+        rig_type=RigType.UNMASTED_POWER,
+        is_modern=True,
+        tonnage=19360.0,
+        class_name="proteus_class_collier_1918",
+    ),
+    cargo_density_class="dense_bullion_ore",
 )
 
-T2_SULPHUR_TANKER_1963 = profile_from_masts_and_rig(
-    mast_count=0,
-    rig_type=RigType.UNMASTED_POWER,
-    is_modern=True,
-    tonnage=16300.0,
-    class_name="t2_molten_sulphur_tanker_1963",
+T2_SULPHUR_TANKER_1963 = replace(
+    profile_from_masts_and_rig(
+        mast_count=0,
+        rig_type=RigType.UNMASTED_POWER,
+        is_modern=True,
+        tonnage=16300.0,
+        class_name="t2_molten_sulphur_tanker_1963",
+    ),
+    cargo_density_class="dense_bullion_ore",
 )
 
-FLOATING_DEBRIS_PROFILE = profile_from_masts_and_rig(
-    mast_count=1,
-    rig_type=RigType.FORE_AND_AFT,
-    is_modern=False,
-    tonnage=15.0,
-    class_name="surface_debris_lifeboat",
+FLOATING_DEBRIS_PROFILE = replace(
+    profile_from_masts_and_rig(
+        mast_count=1,
+        rig_type=RigType.FORE_AND_AFT,
+        is_modern=False,
+        tonnage=15.0,
+        class_name="surface_debris_lifeboat",
+    ),
+    cargo_density_class="light_buoyant",
 )
 
 PRESETS.update(
