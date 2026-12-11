@@ -46,17 +46,17 @@ Instead of relying on a single simulation direction, SMD approaches shipwreck lo
 
 ## Predicted Wreck Sites vs. Historical Discovery Expeditions
 
-To test whether the model meaningfully improves upon real-world search areas without "peeking" at the answers, we withheld 10 well-documented shipwrecks (spanning 1622 to 2015 and depths from 4 meters to 4,694 meters) from all model calibration and ran the search engine blind using only pre-discovery historical information.
+To test whether the model meaningfully improves upon real-world search areas without "peeking" at the answers, I withheld 10 well-documented shipwrecks (spanning 1622 to 2015 and depths from 4 meters to 4,694 meters) from all model calibration and ran the search engine blind using only pre-discovery historical information.
 
-The figure below compares four elements on real seafloor bathymetry: **(1) the actual seafloor wreck site**, **(2) our model's predicted resting place**, **(3) our 50%/80%/95% search zones**, and **(4) the historical search zone surveyed when each wreck was pursued or discovered**.
+The figure below compares four elements on real seafloor bathymetry: **(1) the actual seafloor wreck site**, **(2) my model's predicted resting place**, **(3) my 50%/80%/95% search zones**, and **(4) the historical search zone surveyed when each wreck was pursued or discovered**.
 
 <p align="center">
   <img src="docs/assets/historical_vs_model_search.png" alt="Comparison of Actual Wreck Sites, Predicted Resting Places, Model Search Zones, and Historical Discovery Expedition Grids" width="100%"/>
 </p>
 
-| Shipwreck | Depth | Historical Expedition / Prior Search Zone | Our 95% Search Zone | Our 50% Core Zone | Peak Prediction Error | Takeaway |
+| Shipwreck | Depth | Historical Expedition / Prior Search Zone | My 95% Search Zone | My 50% Core Zone | Peak Prediction Error | Takeaway |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| ***SS Central America* (1857)** | `2,200 m` | `~3,626 km²` (`1,400 sq mi`) 1986 side-scan sonar survey box (Columbus-America expedition) | **`646 km²`** | **`138 km²`** | **`8.98 km`** | **5.6× smaller** than the 1986 sonar grid; actual wreck lies inside our 50% core zone |
+| ***SS Central America* (1857)** | `2,200 m` | `~3,626 km²` (`1,400 sq mi`) 1986 side-scan sonar survey box (Columbus-America expedition) | **`646 km²`** | **`138 km²`** | **`8.98 km`** | **5.6× smaller** than the 1986 sonar grid; actual wreck lies inside my 50% core zone |
 | ***Nuestra Señora de Atocha* (1622)** | `17 m` | `~610 km²` Marquesas / Quicksands salvage corridor searched from 1970–1985 (after earlier searches 100+ km east) | **`429 km²`** | **`104 km²`** | **`1.98 km`** | Lands `1.98 km` from the primary ballast mound and captures the northwest Hawk Channel storm-scatter trail |
 | ***El Cazador* (1784)** | `91 m` | `9,690 km²` (`30 nmi`) coastal uncertainty zone; unfound by 1784 Spanish searches, snagged by a trawler in 1993 | **`1,686 km²`** | **`362 km²`** | **`11.31 km`** | Shrinks the open-shelf search area by **`82.6%`** from archival storm and dispatch records alone |
 | ***SS El Faro* (2015)** | `4,694 m` | `~343 km²` (`100 sq nmi`) USNS *Apache* sonar box guided by modern minute-by-minute satellite GPS fixes (`6,735 km²` archival-equivalent circle) | **`635 km²`** | **`141 km²`** | **`11.27 km`** | Using broader archival-style uncertainty rather than modern minute-by-minute GPS, converges on the same deep Bahamas corridor |
@@ -88,7 +88,7 @@ Across both historical shipwrecks and modern instrumented ocean buoys, every mod
 </p>
 
 * **10 Withheld Historical Shipwrecks (1622–2015)**:
-  * **9 out of 10 (`90%`)** actual wreck sites fall inside our 95% search zone (and 9 out of 10 inside the tighter 80% zone; 6 out of 10 inside the 50% core). The single boundary miss, *Urca de Lima* (1715), landed in 4 meters of surf just `2.59 km` shoreward of our narrow `169 km²` offshore contour.
+  * **9 out of 10 (`90%`)** actual wreck sites fall inside my 95% search zone (and 9 out of 10 inside the tighter 80% zone; 6 out of 10 inside the 50% core). The single boundary miss, *Urca de Lima* (1715), landed in 4 meters of surf just `2.59 km` shoreward of my narrow `169 km²` offshore contour.
   * Average search area reduction is **`89.4%`** (shrinking thousands of square kilometers down to surveyable corridors), with an average peak distance error of **`6.09 km`**.
 * **8 Strictly Blind NOAA Hydrographic Survey Holdouts**:
   * Tested on 8 high-precision NOAA wire-drag and side-scan sonar wrecks never used during development or tuning, **8 out of 8 (`100%`)** fall inside the 95% search zone (**7 out of 8** inside the 50% core), with an average peak error of **`3.83 km`** and **`75.6%`** search area reduction.
@@ -99,14 +99,20 @@ Across both historical shipwrecks and modern instrumented ocean buoys, every mod
 
 Running the validated pipeline on six curated dossiers for vessels that remain unlocated (`cases/missing/*.yaml`) produces standalone GeoJSON survey polygons and an interactive multi-wreck HTML atlas (`data/processed/missing_wrecks_atlas.html`):
 
-| Unfound Vessel | Year | Loss Region | Naive Area | Our 95% Search Zone | Area Reduction | Highest-Probability Peak |
-| :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| ***1715 Plate Fleet Consort*** (*Nieves / El Ciervo*) | 1715 | Treasure Coast shelf, Florida | `5,264 km²` | **`346 km²`** | **`93.4%`** | `27.87°N, 80.45°W` |
-| ***SS Sylvia L. Ossa*** | 1976 | Sargasso Sea, west of Bermuda | `21,820 km²` | **`2,887 km²`** | **`86.8%`** | `32.23°N, 67.40°W` |
-| ***SS Marine Sulphur Queen*** | 1963 | SW Florida Straits / Dry Tortugas slope | `21,820 km²` | **`3,246 km²`** | **`85.1%`** | `24.43°N, 82.85°W` |
-| ***USS Sea Hawk (SP-2365)*** | 1919 | Florida Keys Hurricane corridor | `6,736 km²` | **`1,854 km²`** | **`72.5%`** | `24.49°N, 81.93°W` |
-| ***USS Cyclops (AC-4)*** | 1918 | Northern Puerto Rico Trench approach | `38,832 km²` | **`10,784 km²`** | **`72.2%`** | `19.75°N, 66.67°W` |
-| ***HMS Atalanta*** | 1880 | North Atlantic / Bermuda gale corridor | `32,596 km²` | **`9,373 km²`** | **`71.2%`** | `32.67°N, 64.02°W` |
+<p align="center">
+  <img src="docs/assets/missing_wrecks_basin_map.png" alt="Caribbean Basin and Florida Straits Map of Predicted Resting Positions and 95% Search Zones for Six Unfound Shipwrecks" width="100%"/>
+</p>
+
+| # | Unfound Vessel | Year | Loss Region | Naive Area | My 95% Search Zone | Area Reduction | Highest-Probability Peak |
+| :-: | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
+| **1** | ***1715 Plate Fleet Consort*** (*Nieves / El Ciervo*) | 1715 | Treasure Coast shelf, Florida | `5,264 km²` | **`346 km²`** | **`93.4%`** | `27.87°N, 80.45°W` |
+| **2** | ***USS Sea Hawk (SP-2365)*** | 1919 | Florida Keys Hurricane corridor | `6,736 km²` | **`1,854 km²`** | **`72.5%`** | `24.49°N, 81.93°W` |
+| **3** | ***SS Marine Sulphur Queen*** | 1963 | SW Florida Straits / Dry Tortugas slope | `21,820 km²` | **`3,246 km²`** | **`85.1%`** | `24.43°N, 82.85°W` |
+| **4** | ***USS Cyclops (AC-4)*** | 1918 | Northern Puerto Rico Trench approach | `38,832 km²` | **`10,784 km²`** | **`72.2%`** | `19.75°N, 66.67°W` |
+| **5** | ***SS Sylvia L. Ossa*** | 1976 | Sargasso Sea, west of Bermuda | `21,820 km²` | **`2,887 km²`** | **`86.8%`** | `32.23°N, 67.40°W` |
+| **6** | ***HMS Atalanta*** | 1880 | North Atlantic / Bermuda gale corridor | `32,596 km²` | **`9,373 km²`** | **`71.2%`** | `32.67°N, 64.02°W` |
+
+> *Note: If you use these search coordinates to go out and actually find one of these ships, don't forget to kick me a finder's fee.*
 
 ---
 

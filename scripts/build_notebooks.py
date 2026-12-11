@@ -160,7 +160,7 @@ display(ms_df[["effective_depth_m", "seafloor_slope_deg", "dist_to_coast_km", "i
 """),
         _md(r"""
 ## 4. Empirical Conditional Casualty Probabilities
-Using the 783-vessel archival Wikipedia cohort, we compute empirical conditional distributions $P(\text{casualty\_fate} \mid \text{macro\_archetype})$ alongside the temporal distribution of dated wrecks.
+Using the 783-vessel archival Wikipedia cohort, I compute empirical conditional distributions $P(\text{casualty\_fate} \mid \text{macro\_archetype})$ alongside the temporal distribution of dated wrecks.
 """),
         _code("""
 cond_fate = pd.crosstab(
@@ -370,7 +370,7 @@ ts_df.tail(6)
 """),
         _md("""
 ## 1. Historical Annual Cyclone Energy (1851–2025) & Monthly Seasonality
-We examine the full 1851–2025 series and restrict forecasting to 1950–2025 to avoid pre-aircraft undercounting bias in stationarity and ARMA estimates.
+I examine the full 1851–2025 series and restrict forecasting to 1950–2025 to avoid pre-aircraft undercounting bias in stationarity and ARMA estimates.
 """),
         _code("""
 annual = ts_df[ts_df["year"] <= 2025].groupby("year", as_index=False).agg(
@@ -398,7 +398,7 @@ plt.show()
 """),
         _md("""
 ## 2. Additive Seasonal Decomposition, ADF Stationarity & ACF / PACF Diagnostics
-After variance-stabilizing `log1p(ace_proxy)`, we apply additive decomposition (`period=12`), remove the training-era monthly seasonal cycle, and inspect `ACF`/`PACF` alongside the Augmented Dickey-Fuller stationarity test.
+After variance-stabilizing `log1p(ace_proxy)`, I apply additive decomposition (`period=12`), remove the training-era monthly seasonal cycle, and inspect `ACF`/`PACF` alongside the Augmented Dickey-Fuller stationarity test.
 """),
         _code("""
 ts_res = run_ibtracs_time_series_forecast(
@@ -996,7 +996,7 @@ plt.show()
 """),
         _md(r"""
 ## 2. Historical Shipwreck Casualty-Fate Classification: Strictly Pre-Loss vs. Site-Context Regimes (`N = 783`)
-> **Feature Regime Separation:** `cause_of_loss` is always excluded. Below we compare **Strictly Pre-Loss Vessel & Basin Predictors** (`loss_year`, `tonnage`, `armament_guns`, `mast_count`, `ibtracs_annual_storm_rate`, vessel rig/hull/propulsion, era, nationality, sub-basin — zero site bathymetry) against **Site-Context Casualty Regime Predictors** (which include corridor/wreck-site `etopo_depth_m`, `seafloor_slope_deg`, `dist_to_coast_km`, and `ibtracs_site_max_wind_ms`).
+> **Feature Regime Separation:** `cause_of_loss` is always excluded. Below I compare **Strictly Pre-Loss Vessel & Basin Predictors** (`loss_year`, `tonnage`, `armament_guns`, `mast_count`, `ibtracs_annual_storm_rate`, vessel rig/hull/propulsion, era, nationality, sub-basin — zero site bathymetry) against **Site-Context Casualty Regime Predictors** (which include corridor/wreck-site `etopo_depth_m`, `seafloor_slope_deg`, `dist_to_coast_km`, and `ibtracs_site_max_wind_ms`).
 """),
         _code("""
 fate_res = run_historical_fate_classification(wiki_df)

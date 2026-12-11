@@ -1,14 +1,16 @@
 """Generate reproducible static figures for README.md and docs/ from empirical models and benchmarks.
 
-Outputs four PNG charts into `docs/assets/`:
-  1. `forward_backward_explainer.png` — Step-by-step visual walkthrough of forward drift, backward
+Outputs five PNG charts into `docs/assets/`:
+  1. `forward_backward_explainer.png` — Visual walkthrough of forward drift, backward
      evidence / inverse checking, joint search contours, and hurricane debris scatter on *Atocha* (1622).
   2. `historical_vs_model_search.png` — 2x2 seafloor comparison showing actual wreck site, predicted
-     resting place, model 50%/80%/95% search zones, and historical discovery expedition search zones.
+     resting place, predicted 50%/80%/95% search zones, and historical discovery expedition search zones.
   3. `sps_backtrack_accuracy.png` — Backward model validation comparing estimated vs. actual surface
      sinking (SPS) and pre-sinking origin (LKP) coordinates across provenance-verified found wrecks.
   4. `benchmark_comparison.png` — Search area reduction and peak localization error across all 10
      withheld historical benchmarks alongside 24-hour NOAA drifter error progression.
+  5. `missing_wrecks_basin_map.png` — Regional Caribbean, Gulf of Mexico, and Western Atlantic map
+     showing the predicted resting positions and 95% search zones for all 6 unfound shipwrecks.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from src.models.inverse_backtracker import (
 from src.models.validation import (
     ATOCHA_1622,
     EL_CAZADOR_1784,
+    MISSING_HISTORICAL_WRECKS,
     SS_CENTRAL_AMERICA_1857,
     SS_EL_FARO_2015,
     CaseBenchmarkResult,
@@ -96,9 +99,12 @@ def _draw_bathymetry_and_land(
         j0 = max(0, int(np.searchsorted(bathy.lons, lon_min) - 2))
         j1 = min(len(bathy.lons), int(np.searchsorted(bathy.lons, lon_max) + 2))
         if i1 - i0 >= 2 and j1 - j0 >= 2:
-            sub_lats = bathy.lats[i0:i1]
-            sub_lons = bathy.lons[j0:j1]
-            sub_d = np.maximum(0.0, bathy.depth_matrix_m[i0:i1, j0:j1])
+            raw_lats = bathy.lats[i0:i1]
+            raw_lons = bathy.lons[j0:j1]
+            stride = max(1, max(len(raw_lats), len(raw_lons)) // 750)
+            sub_lats = raw_lats[::stride]
+            sub_lons = raw_lons[::stride]
+            sub_d = np.maximum(0.0, bathy.depth_matrix_m[i0:i1:stride, j0:j1:stride])
             # Log-scaled depth shading so both 5-30 m coral reefs and 2,000-4,700 m basins show structure
             log_d = np.log10(sub_d + 3.0)
             ax.pcolormesh(
@@ -575,7 +581,7 @@ def generate_historical_vs_model_search(
             label="Actual Seafloor Resting Place",
         )
 
-        ax.plot([], [], color="#0284c7", linewidth=2.2, label=f"Our 95% / 80% / 50% Search Zones ({bi.final_area_95_km2:.0f} km²)")
+        ax.plot([], [], color="#0284c7", linewidth=2.2, label=f"Predicted 95% / 80% / 50% Search Zones ({bi.final_area_95_km2:.0f} km²)")
 
         ax.text(
             0.025,
@@ -939,7 +945,7 @@ def generate_benchmark_comparison() -> Path:
         height=bh,
         color=bar_colors,
         edgecolor="#0c4a6e",
-        label="Our 95% Search Zone (Blue = Wreck Inside, Amber = Surf-Zone Edge)",
+        label="Predicted 95% Search Zone (Blue = Wreck Inside, Amber = Surf-Zone Edge)",
     )
 
     for idx, r in enumerate(rows):
@@ -1025,6 +1031,268 @@ def generate_benchmark_comparison() -> Path:
     return out_path
 
 
+def generate_missing_wrecks_basin_map(
+    bathy: Optional[BathymetricGrid],
+    coast_mask: Any,
+) -> Path:
+    """Figure 5: Caribbean & Western Atlantic overview map + Florida Straits zoom for the 6 unfound wrecks."""
+    gj_path = REPO_ROOT / "data" / "processed" / "missing_wrecks_search_polygons.geojson"
+    if not gj_path.exists():
+        runner = HistoricalBenchmarkRunner(num_particles=140, run_pinn_check=False)
+        res_map = {k: runner.run_case(t, rng_seed=42) for k, t in MISSING_HISTORICAL_WRECKS.items()}
+        gj = runner.to_geojson(res_map)
+    else:
+        gj = json.loads(gj_path.read_text(encoding="utf-8"))
+
+    cases_data: Dict[str, Dict[str, Any]] = {}
+    for feat in gj.get("features", []):
+        props = feat.get("properties", {})
+        ck = props.get("case_key")
+        ft = props.get("feature_type")
+        if not ck or not ft:
+            continue
+        entry = cases_data.setdefault(ck, {"polys_95": [], "polys_50": []})
+        geom = feat.get("geometry", {})
+        if ft == "archival_lkp_point":
+            entry["lkp"] = geom["coordinates"]
+        elif ft == "predicted_map_centroid":
+            entry["map"] = geom["coordinates"]
+            entry["area_95"] = float(props.get("model_search_area_95_km2", 0.0))
+            entry["sar_pct"] = float(props.get("search_area_reduction_pct", 0.0))
+        elif ft == "downstream_archival_evidence_point":
+            entry["clue"] = geom["coordinates"]
+        elif ft == "search_contour_95_polygon":
+            if geom.get("type") == "MultiPolygon":
+                entry["polys_95"].extend(geom["coordinates"])
+            else:
+                entry["polys_95"].append(geom["coordinates"])
+        elif ft == "search_contour_50_polygon":
+            if geom.get("type") == "MultiPolygon":
+                entry["polys_50"].extend(geom["coordinates"])
+            else:
+                entry["polys_50"].append(geom["coordinates"])
+
+    fig = plt.figure(figsize=(16.4, 7.6), constrained_layout=True)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.75, 1.0])
+    ax_basin = fig.add_subplot(gs[0, 0])
+    ax_fl = fig.add_subplot(gs[0, 1])
+
+    basin_lon = (-92.5, -59.0)
+    basin_lat = (10.5, 35.8)
+    fl_lon = (-84.2, -79.2)
+    fl_lat = (23.3, 28.6)
+
+    _draw_bathymetry_and_land(ax_basin, bathy, coast_mask, basin_lon, basin_lat)
+    _draw_bathymetry_and_land(ax_fl, bathy, coast_mask, fl_lon, fl_lat)
+
+    # Subtle ocean & landmass reference labels on the basin overview
+    geo_labels = [
+        (-89.2, 25.3, "GULF OF\nMEXICO", "#334155", 8.5, "italic"),
+        (-75.5, 15.2, "CARIBBEAN SEA", "#334155", 9.0, "italic"),
+        (-71.2, 28.0, "WESTERN ATLANTIC /\nSARGASSO SEA", "#334155", 8.3, "italic"),
+        (-79.2, 21.8, "Cuba", "#475569", 8.0, "normal"),
+        (-70.8, 19.0, "Hispaniola", "#475569", 7.8, "normal"),
+        (-66.4, 18.2, "Puerto Rico", "#475569", 7.6, "normal"),
+        (-81.5, 28.3, "Florida", "#475569", 8.0, "normal"),
+        (-76.8, 24.4, "Bahamas", "#475569", 7.8, "normal"),
+    ]
+    for gx, gy, gtxt, gcol, gsz, gstyle in geo_labels:
+        ax_basin.text(
+            gx,
+            gy,
+            gtxt,
+            fontsize=gsz,
+            fontstyle=gstyle,
+            fontweight="bold" if "SEA" in gtxt or "GULF" in gtxt else "normal",
+            color=gcol,
+            alpha=0.72,
+            ha="center",
+            va="center",
+            zorder=5,
+        )
+
+    # Mark Bermuda explicitly (too small at basin scale to stand out without a dot)
+    ax_basin.scatter([-64.78], [32.30], s=18, c="#475569", zorder=6)
+    ax_basin.text(-64.55, 32.05, "Bermuda", fontsize=7.6, color="#334155", zorder=7)
+
+    # Draw dashed inset box around Florida Straits on the basin map
+    ax_basin.add_patch(
+        Rectangle(
+            (fl_lon[0], fl_lat[0]),
+            fl_lon[1] - fl_lon[0],
+            fl_lat[1] - fl_lat[0],
+            facecolor="none",
+            edgecolor="#0f172a",
+            linestyle="--",
+            linewidth=1.2,
+            zorder=9,
+        )
+    )
+    ax_basin.text(
+        fl_lon[0] + 0.1,
+        fl_lat[1] + 0.35,
+        "Inset (b)",
+        fontsize=7.8,
+        fontweight="bold",
+        color="#0f172a",
+        zorder=10,
+    )
+
+    wreck_meta = [
+        (
+            "plate_fleet_1715_consort",
+            "1",
+            "1. 1715 Plate Fleet Consort\n   27.87°N, 80.45°W (346 km²)",
+            (-75.2, 30.2),
+            (-82.15, 28.05),
+        ),
+        (
+            "uss_sea_hawk_1919",
+            "2",
+            "2. USS Sea Hawk (1919)\n   24.49°N, 81.93°W (1,854 km²)",
+            (-88.3, 28.8),
+            (-81.35, 25.55),
+        ),
+        (
+            "marine_sulphur_queen_1963",
+            "3",
+            "3. SS Marine Sulphur Queen (1963)\n   24.43°N, 82.85°W (3,246 km²)",
+            (-88.2, 22.0),
+            (-83.95, 23.62),
+        ),
+        (
+            "uss_cyclops_1918",
+            "4",
+            "4. USS Cyclops AC-4 (1918)\n   19.75°N, 66.67°W (10,784 km²)",
+            (-65.8, 23.4),
+            None,
+        ),
+        (
+            "ss_sylvia_l_ossa_1976",
+            "5",
+            "5. SS Sylvia L. Ossa (1976)\n   32.23°N, 67.40°W (2,887 km²)",
+            (-76.2, 34.1),
+            None,
+        ),
+        (
+            "hms_atalanta_1880",
+            "6",
+            "6. HMS Atalanta (1880)\n   32.67°N, 64.02°W (9,373 km²)",
+            (-64.2, 28.5),
+            None,
+        ),
+    ]
+
+    first_legend = True
+    first_fl_clue = True
+    for ck, num_tag, label_txt, basin_xytext, fl_xytext in wreck_meta:
+        d = cases_data.get(ck)
+        if not d or "map" not in d:
+            continue
+        mlon, mlat = d["map"]
+        llon, llat = d.get("lkp", d["map"])
+
+        # Basin map polygons & markers
+        _draw_hpd_polygons(ax_basin, d["polys_95"], "#fb923c", "#c2410c", 0.35, 1.35, zorder=7)
+        _draw_hpd_polygons(ax_basin, d["polys_50"], "#ea580c", "#7c2d12", 0.50, 1.2, zorder=8)
+        ax_basin.scatter(
+            [llon],
+            [llat],
+            s=38,
+            marker="o",
+            c="#38bdf8",
+            edgecolors="#0c4a6e",
+            linewidths=0.8,
+            zorder=10,
+            label="Last Known Position (LKP)" if first_legend else None,
+        )
+        ax_basin.scatter(
+            [mlon],
+            [mlat],
+            s=85,
+            marker="D",
+            c="#facc15",
+            edgecolors="#7c2d12",
+            linewidths=1.1,
+            zorder=12,
+            label="Predicted Peak Position" if first_legend else None,
+        )
+        ax_basin.annotate(
+            label_txt,
+            xy=(mlon, mlat),
+            xytext=basin_xytext,
+            fontsize=7.9,
+            fontweight="bold",
+            color="#0f172a",
+            ha="center",
+            va="center",
+            bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#ea580c", "alpha": 0.94},
+            arrowprops={"arrowstyle": "->", "color": "#9a3412", "lw": 1.0, "shrinkB": 4},
+            zorder=14,
+        )
+
+        # Zoomed Florida Straits panel for targets 1, 2, 3
+        if fl_xytext is not None:
+            _draw_hpd_polygons(ax_fl, d["polys_95"], "#fb923c", "#c2410c", 0.26, 1.4, zorder=7)
+            _draw_hpd_polygons(ax_fl, d["polys_50"], "#ea580c", "#7c2d12", 0.44, 1.3, zorder=8)
+            ax_fl.plot([llon, mlon], [llat, mlat], linestyle=":", color="#475569", linewidth=1.1, zorder=9)
+            ax_fl.scatter([llon], [llat], s=55, marker="o", c="#38bdf8", edgecolors="#0c4a6e", linewidths=0.9, zorder=10)
+            if "clue" in d:
+                clon, clat = d["clue"]
+                ax_fl.scatter(
+                    [clon],
+                    [clat],
+                    s=65,
+                    marker="^",
+                    c="#a855f7",
+                    edgecolors="#3b0764",
+                    linewidths=0.9,
+                    zorder=11,
+                    label="Recovered Floating Debris Clue" if first_fl_clue else None,
+                )
+                first_fl_clue = False
+            ax_fl.scatter([mlon], [mlat], s=95, marker="D", c="#facc15", edgecolors="#7c2d12", linewidths=1.15, zorder=12)
+            ax_fl.annotate(
+                f"[{num_tag}] {label_txt.splitlines()[0].split('. ', 1)[1]}\n"
+                f"Peak: {mlat:.2f}°N, {abs(mlon):.2f}°W | 95%: {d['area_95']:,.0f} km²",
+                xy=(mlon, mlat),
+                xytext=fl_xytext,
+                fontsize=7.9,
+                color="#0f172a",
+                bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#c2410c", "alpha": 0.94},
+                arrowprops={"arrowstyle": "->", "color": "#9a3412", "lw": 1.0, "shrinkB": 5},
+                zorder=14,
+            )
+
+        first_legend = False
+
+    ax_basin.plot([], [], color="#c2410c", linewidth=2.2, label="Predicted 95% & 50% Search Zones")
+    ax_basin.set_title("(a) 6 Unfound Shipwrecks Across the Caribbean Basin & Western Atlantic")
+    ax_basin.set_xlabel("Longitude (°W)")
+    ax_basin.set_ylabel("Latitude (°N)")
+    ax_basin.legend(loc="lower left", framealpha=0.94, fontsize=8.1)
+
+    ax_fl.text(-81.78, 24.66, "Key West", fontsize=7.6, color="#334155", fontweight="bold", zorder=11)
+    ax_fl.text(-82.92, 24.72, "Dry Tortugas", fontsize=7.5, color="#334155", zorder=11)
+    ax_fl.text(-80.95, 27.45, "Treasure\nCoast", fontsize=7.7, color="#334155", ha="center", zorder=11)
+    ax_fl.plot([], [], color="#c2410c", linewidth=2.2, label="95% & 50% Search Zones")
+    ax_fl.scatter([], [], s=55, marker="o", c="#38bdf8", edgecolors="#0c4a6e", label="Last Known Position")
+    ax_fl.scatter([], [], s=85, marker="D", c="#facc15", edgecolors="#7c2d12", label="Predicted Peak")
+    ax_fl.set_title("(b) Detail: Florida Straits & Treasure Coast Targets")
+    ax_fl.set_xlabel("Longitude (°W)")
+    ax_fl.set_ylabel("Latitude (°N)")
+    ax_fl.legend(loc="upper left", framealpha=0.94, fontsize=7.8)
+
+    fig.suptitle(
+        "Predicted Resting Positions and 95% Search Corridors for Six Unfound Historical Shipwrecks (1715–1976)",
+        y=1.03,
+    )
+    out_path = ASSETS_DIR / "missing_wrecks_basin_map.png"
+    fig.savefig(out_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
 def main() -> int:
     _configure_style()
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1055,6 +1323,9 @@ def main() -> int:
 
     p4 = generate_benchmark_comparison()
     print(f"[fig] Wrote {p4} ({p4.stat().st_size / 1024:.1f} KB)")
+
+    p5 = generate_missing_wrecks_basin_map(bathy, coast_mask)
+    print(f"[fig] Wrote {p5} ({p5.stat().st_size / 1024:.1f} KB)")
     return 0
 
 
