@@ -94,17 +94,22 @@ def _draw_bathymetry_and_land(
     ax.set_facecolor("#dbeafe")
 
     if bathy is not None:
-        i0 = max(0, int(np.searchsorted(bathy.lats, lat_min) - 2))
-        i1 = min(len(bathy.lats), int(np.searchsorted(bathy.lats, lat_max) + 2))
-        j0 = max(0, int(np.searchsorted(bathy.lons, lon_min) - 2))
-        j1 = min(len(bathy.lons), int(np.searchsorted(bathy.lons, lon_max) + 2))
+        plot_grid: BathymetricGrid = bathy
+        for tile in getattr(bathy, "coastal_tiles", ()):
+            if tile.lat_min <= lat_min and tile.lat_max >= lat_max and tile.lon_min <= lon_min and tile.lon_max >= lon_max:
+                plot_grid = tile.grid
+                break
+        i0 = max(0, int(np.searchsorted(plot_grid.lats, lat_min) - 2))
+        i1 = min(len(plot_grid.lats), int(np.searchsorted(plot_grid.lats, lat_max) + 2))
+        j0 = max(0, int(np.searchsorted(plot_grid.lons, lon_min) - 2))
+        j1 = min(len(plot_grid.lons), int(np.searchsorted(plot_grid.lons, lon_max) + 2))
         if i1 - i0 >= 2 and j1 - j0 >= 2:
-            raw_lats = bathy.lats[i0:i1]
-            raw_lons = bathy.lons[j0:j1]
+            raw_lats = plot_grid.lats[i0:i1]
+            raw_lons = plot_grid.lons[j0:j1]
             stride = max(1, max(len(raw_lats), len(raw_lons)) // 750)
             sub_lats = raw_lats[::stride]
             sub_lons = raw_lons[::stride]
-            sub_d = np.maximum(0.0, bathy.depth_matrix_m[i0:i1:stride, j0:j1:stride])
+            sub_d = np.maximum(0.0, plot_grid.depth_matrix_m[i0:i1:stride, j0:j1:stride])
             # Log-scaled depth shading so both 5-30 m coral reefs and 2,000-4,700 m basins show structure
             log_d = np.log10(sub_d + 3.0)
             ax.pcolormesh(
@@ -695,7 +700,10 @@ def generate_sps_backtrack_accuracy() -> Path:
         )
     )
 
-    # Plot rapid-sinking SPS wrecks (18 wrecks)
+    # Plot rapid-sinking SPS wrecks
+    n_sps_tot = len(sps_rows)
+    n_sps_in95 = sum(1 for r in sps_rows if r["naive_km"] <= r95_sps_km)
+    sps_med_km = float(np.median([r["naive_km"] for r in sps_rows])) if sps_rows else 1.27
     sps_e = [r["obs_e_km"] for r in sps_rows]
     sps_n = [r["obs_n_km"] for r in sps_rows]
     ax_map.scatter(
@@ -708,7 +716,7 @@ def generate_sps_backtrack_accuracy() -> Path:
         linewidths=0.5,
         alpha=0.85,
         zorder=5,
-        label="Actual Rapid-Sinking SPS (18 wrecks, 9–1,524 m depth)",
+        label=f"Actual Rapid-Sinking SPS ({n_sps_tot} wrecks, 7–1,524 m depth)",
     )
 
     # Highlight representative surface-drifting wrecks (backtracking from seafloor -> surface origin)
@@ -887,9 +895,9 @@ def generate_sps_backtrack_accuracy() -> Path:
     ax_err.text(
         0.43,
         0.22,
-        "Rapid-sinking SPS wrecks (18 cases, 9–1,524 m):\n"
-        "• Median seafloor-to-SPS offset: 1.27 km\n"
-        "• 16 / 18 sit inside the 95% subsurface envelope\n"
+        f"Rapid-sinking SPS wrecks ({n_sps_tot} cases, 7–1,524 m):\n"
+        f"• Median seafloor-to-SPS offset: {sps_med_km:.2f} km\n"
+        f"• {n_sps_in95} / {n_sps_tot} sit inside the 95% subsurface envelope\n"
         "• Learned hull windage transfers from modern\n"
         "  steel ships to pre-1900 wooden/iron vessels",
         transform=ax_err.transAxes,
@@ -1033,8 +1041,8 @@ def generate_benchmark_comparison() -> Path:
         "Out-of-Sample Validation Highlights:\n"
         f"• 10 Historical Wrecks (1622–2015):\n"
         f"  9 / 10 (90%) inside 95% zone | {mean_err:.2f} km mean peak error\n"
-        "• 8 Strictly Blind NOAA AWOIS Survey Holdouts:\n"
-        "  8 / 8 (100%) inside 95% zone | 3.81 km mean peak error\n"
+        "• 10 Strictly Blind NOAA AWOIS Survey Holdouts:\n"
+        "  10 / 10 (100%) inside 95% zone | 2.99 km mean peak error\n"
         "• 56 Held-Out NOAA Drifter Buoys (1,463 24h legs):\n"
         "  21.39 km -> 9.58 km (-55.2% error, R² = 0.770)",
         transform=ax_drift.transAxes,
@@ -1059,14 +1067,24 @@ def generate_missing_wrecks_basin_map(
     bathy: Optional[BathymetricGrid],
     coast_mask: Any,
 ) -> Path:
-    """Figure 5: Caribbean & Western Atlantic overview map + Florida Straits zoom for the 6 unfound wrecks."""
+    """Figure 5: Caribbean & Western Atlantic overview map + Florida Straits zoom for the 12 unfound wrecks."""
     gj_path = REPO_ROOT / "data" / "processed" / "missing_wrecks_search_polygons.geojson"
-    if not gj_path.exists():
+    gj: Optional[Dict[str, Any]] = None
+    if gj_path.exists():
+        loaded = json.loads(gj_path.read_text(encoding="utf-8"))
+        present_keys = {
+            f.get("properties", {}).get("case_key")
+            for f in loaded.get("features", [])
+            if f.get("properties", {}).get("case_key")
+        }
+        if set(MISSING_HISTORICAL_WRECKS.keys()).issubset(present_keys):
+            gj = loaded
+    if gj is None:
         runner = HistoricalBenchmarkRunner(num_particles=140, run_pinn_check=False)
         res_map = {k: runner.run_case(t, rng_seed=42) for k, t in MISSING_HISTORICAL_WRECKS.items()}
         gj = runner.to_geojson(res_map)
-    else:
-        gj = json.loads(gj_path.read_text(encoding="utf-8"))
+        gj_path.parent.mkdir(parents=True, exist_ok=True)
+        gj_path.write_text(json.dumps(gj, indent=2), encoding="utf-8")
 
     cases_data: Dict[str, Dict[str, Any]] = {}
     for feat in gj.get("features", []):
@@ -1101,10 +1119,10 @@ def generate_missing_wrecks_basin_map(
     ax_basin = fig.add_subplot(gs[0, 0])
     ax_fl = fig.add_subplot(gs[0, 1])
 
-    basin_lon = (-92.5, -59.0)
-    basin_lat = (10.5, 35.8)
+    basin_lon = (-96.2, -59.0)
+    basin_lat = (10.5, 36.2)
     fl_lon = (-84.2, -79.2)
-    fl_lat = (23.3, 28.6)
+    fl_lat = (22.6, 28.6)
 
     _draw_bathymetry_and_land(ax_basin, bathy, coast_mask, basin_lon, basin_lat)
     _draw_bathymetry_and_land(ax_fl, bathy, coast_mask, fl_lon, fl_lat)
@@ -1163,12 +1181,18 @@ def generate_missing_wrecks_basin_map(
     )
 
     wreck_meta = [
-        ("plate_fleet_1715_consort", "1", "1715 Plate Fleet Consort", (-75.2, 30.2), (-82.15, 28.05)),
-        ("uss_sea_hawk_1919", "2", "USS Sea Hawk (1919)", (-88.3, 28.8), (-81.35, 25.55)),
-        ("marine_sulphur_queen_1963", "3", "SS Marine Sulphur Queen (1963)", (-88.2, 22.0), (-83.95, 23.62)),
-        ("uss_cyclops_1918", "4", "USS Cyclops AC-4 (1918)", (-65.8, 23.4), None),
-        ("ss_sylvia_l_ossa_1976", "5", "SS Sylvia L. Ossa (1976)", (-76.2, 34.1), None),
-        ("hms_atalanta_1880", "6", "HMS Atalanta (1880)", (-64.2, 28.5), None),
+        ("plate_fleet_1715_consort", "1", "1715 Plate Fleet Consort", (-74.6, 29.8), (-82.15, 28.05)),
+        ("uss_sea_hawk_1919", "2", "USS Sea Hawk (1919)", (-87.2, 29.8), (-81.35, 25.65)),
+        ("marine_sulphur_queen_1963", "3", "SS Marine Sulphur Queen (1963)", (-87.0, 21.8), (-83.85, 23.95)),
+        ("uss_cyclops_1918", "4", "USS Cyclops AC-4 (1918)", (-63.6, 21.8), None),
+        ("ss_sylvia_l_ossa_1976", "5", "SS Sylvia L. Ossa (1976)", (-71.0, 34.4), None),
+        ("hms_atalanta_1880", "6", "HMS Atalanta (1880)", (-63.4, 28.6), None),
+        ("san_miguel_1551", "7", "San Miguel (1551)", (-74.5, 16.8), None),
+        ("nuestra_senora_del_juncal_1631", "8", "N.S. del Juncal (1631)", (-92.2, 16.5), None),
+        ("santisima_trinidad_1711", "9", "Santisima Trinidad (1711)", (-82.2, 18.8), (-81.45, 22.88)),
+        ("hms_persian_1813", "10", "HMS Persian (1813)", (-67.4, 25.0), None),
+        ("ss_cubadist_1920", "11", "SS Cubadist (1920)", (-82.2, 34.0), None),
+        ("im_alone_1929", "12", "I'm Alone (1929)", (-92.4, 28.8), None),
     ]
 
     first_legend = True
@@ -1210,13 +1234,13 @@ def generate_missing_wrecks_basin_map(
             label_txt,
             xy=(mlon, mlat),
             xytext=basin_xytext,
-            fontsize=7.9,
+            fontsize=7.0,
             fontweight="bold",
             color="#0f172a",
             ha="center",
             va="center",
-            bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#ea580c", "alpha": 0.94},
-            arrowprops={"arrowstyle": "->", "color": "#9a3412", "lw": 1.0, "shrinkB": 4},
+            bbox={"boxstyle": "round,pad=0.26", "facecolor": "white", "edgecolor": "#ea580c", "alpha": 0.93},
+            arrowprops={"arrowstyle": "->", "color": "#9a3412", "lw": 0.95, "shrinkB": 4},
             zorder=14,
         )
 
@@ -1256,24 +1280,25 @@ def generate_missing_wrecks_basin_map(
         first_legend = False
 
     ax_basin.plot([], [], color="#c2410c", linewidth=2.2, label="Predicted 95% & 50% Search Zones")
-    ax_basin.set_title("(a) 6 Unfound Shipwrecks Across the Caribbean Basin & Western Atlantic")
+    ax_basin.set_title("(a) 12 Unfound Shipwrecks Across the Caribbean Basin & Western Atlantic")
     ax_basin.set_xlabel("Longitude (°W)")
     ax_basin.set_ylabel("Latitude (°N)")
-    ax_basin.legend(loc="lower left", framealpha=0.94, fontsize=8.1)
+    ax_basin.legend(loc="lower right", framealpha=0.94, fontsize=7.9)
 
     ax_fl.text(-81.78, 24.66, "Key West", fontsize=7.6, color="#334155", fontweight="bold", zorder=11)
     ax_fl.text(-82.92, 24.72, "Dry Tortugas", fontsize=7.5, color="#334155", zorder=11)
+    ax_fl.text(-82.38, 23.08, "Havana", fontsize=7.5, color="#334155", zorder=11)
     ax_fl.text(-80.95, 27.45, "Treasure\nCoast", fontsize=7.7, color="#334155", ha="center", zorder=11)
     ax_fl.plot([], [], color="#c2410c", linewidth=2.2, label="95% & 50% Search Zones")
     ax_fl.scatter([], [], s=55, marker="o", c="#38bdf8", edgecolors="#0c4a6e", label="Last Known Position")
     ax_fl.scatter([], [], s=85, marker="D", c="#facc15", edgecolors="#7c2d12", label="Predicted Peak")
-    ax_fl.set_title("(b) Detail: Florida Straits & Treasure Coast Targets")
+    ax_fl.set_title("(b) Detail: Florida Straits, Northern Cuba & Treasure Coast")
     ax_fl.set_xlabel("Longitude (°W)")
     ax_fl.set_ylabel("Latitude (°N)")
     ax_fl.legend(loc="upper left", framealpha=0.94, fontsize=7.8)
 
     fig.suptitle(
-        "Predicted Resting Positions and 95% Search Corridors for Six Unfound Historical Shipwrecks (1715–1976)",
+        "Predicted Resting Positions and 95% Search Corridors for Twelve Unfound Historical Shipwrecks (1551–1976)",
         y=1.03,
     )
     out_path = ASSETS_DIR / "missing_wrecks_basin_map.png"

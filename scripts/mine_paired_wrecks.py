@@ -32,6 +32,8 @@ from src.modules.reanalysis import HistoricalReanalysisProvider
 from src.utils.geo import haversine_distance_m
 
 AWOIS_PATH = REPO_ROOT / "data/raw/external/noaa_awois_caribbean.json"
+UBOAT_BOEM_PATH = REPO_ROOT / "data/raw/external/uboat_boem_paired_wrecks.json"
+LLM_MINED_PAIRED_PATH = REPO_ROOT / "data/processed/llm_miner/mined_paired_wrecks.json"
 BENCHMARK_CASES_DIR = REPO_ROOT / "cases/benchmarks"
 PAIRED_OUT_PATH = REPO_ROOT / "data/paired_found_wrecks.json"
 
@@ -797,6 +799,332 @@ VERIFIED_PRIMARY_PAIRS: List[Dict[str, Any]] = [
         "mast_count": 3,
         "rig_type": "square",
     },
+    # --- Additional BOEM / WWII U-Boat Log + NOAA AWOIS Hydrographic Survey Pairs ---
+    {
+        "wreck_id": "ss_caribsea_1942",
+        "vessel_name": "SS Caribsea",
+        "year": 1942,
+        "loss_date_iso": "1942-03-11",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 34.595278,
+        "anchor_lon": -76.300556,
+        "anchor_source": "NOAA AWOIS #602 U-158 torpedo sinking datum off Cape Lookout (34-35-43N, 76-18-02W)",
+        "resting_lat": 34.606997,
+        "resting_lon": -76.314633,
+        "resting_source": "NOAA AWOIS #602 F00052WD/43-44 USC&GS wire-drag survey (14.9 m depth, High quality)",
+        "water_depth_m": 14.9,
+        "drift_hours_est": 0.0,
+        "length_m": 79.6,
+        "beam_m": 13.3,
+        "draft_m": 5.6,
+        "freeboard_m": 3.0,
+        "displacement_tonnes": 4100.0,
+        "superstructure_or_rig_height_m": 8.4,
+        "rig_solidity": 0.30,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "ss_r_w_gallagher_1942",
+        "vessel_name": "SS R. W. Gallagher",
+        "year": 1942,
+        "loss_date_iso": "1942-07-13",
+        "era_group": "modern_20c",
+        "anchor_type": "lkp",
+        "anchor_lat": 28.533333,
+        "anchor_lon": -90.983333,
+        "anchor_source": "U-67 01:40 torpedo abandonment LKP off Louisiana shelf (28-32N, 90-59W; capsized & drifted until 05:30)",
+        "resting_lat": 28.541908,
+        "resting_lon": -90.973422,
+        "resting_source": "NOAA AWOIS #248 surveyed wreck site on Louisiana continental shelf (36 m depth)",
+        "water_depth_m": 36.0,
+        "drift_hours_est": 3.8,
+        "length_m": 135.7,
+        "beam_m": 19.6,
+        "draft_m": 8.4,
+        "freeboard_m": 4.0,
+        "displacement_tonnes": 11400.0,
+        "superstructure_or_rig_height_m": 10.2,
+        "rig_solidity": 0.28,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "ss_oaxaca_1942",
+        "vessel_name": "SS Oaxaca",
+        "year": 1942,
+        "loss_date_iso": "1942-07-26",
+        "era_group": "modern_20c",
+        "anchor_type": "lkp",
+        "anchor_lat": 28.383333,
+        "anchor_lon": -96.133333,
+        "anchor_source": "U-171 war diary torpedo attack LKP off Matagorda / Port O'Connor, TX (28-23N, 96-08W)",
+        "resting_lat": 28.374128,
+        "resting_lon": -96.186183,
+        "resting_source": "NOAA AWOIS #229 H11177/03 hydrographic & side-scan sonar survey (19 m depth)",
+        "water_depth_m": 19.0,
+        "drift_hours_est": 2.0,
+        "length_m": 110.0,
+        "beam_m": 15.6,
+        "draft_m": 6.8,
+        "freeboard_m": 3.6,
+        "displacement_tonnes": 6200.0,
+        "superstructure_or_rig_height_m": 9.2,
+        "rig_solidity": 0.30,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "ss_amazone_1942",
+        "vessel_name": "SS Amazone",
+        "year": 1942,
+        "loss_date_iso": "1942-05-06",
+        "era_group": "modern_20c",
+        "anchor_type": "lkp",
+        "anchor_lat": 27.350000,
+        "anchor_lon": -80.066667,
+        "anchor_source": "U-333 war diary torpedo abandonment LKP off Hutchinson Island, FL (27-21N, 80-04W)",
+        "resting_lat": 27.394490,
+        "resting_lon": -80.051980,
+        "resting_source": "NOAA AWOIS #166 charted wreck survey off Fort Pierce, FL (25 m depth)",
+        "water_depth_m": 25.0,
+        "drift_hours_est": 1.8,
+        "length_m": 75.0,
+        "beam_m": 11.4,
+        "draft_m": 4.6,
+        "freeboard_m": 2.9,
+        "displacement_tonnes": 2150.0,
+        "superstructure_or_rig_height_m": 8.2,
+        "rig_solidity": 0.32,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "ss_cities_service_empire_1942",
+        "vessel_name": "SS Cities Service Empire",
+        "year": 1942,
+        "loss_date_iso": "1942-02-22",
+        "era_group": "modern_20c",
+        "anchor_type": "lkp",
+        "anchor_lat": 28.416667,
+        "anchor_lon": -80.033333,
+        "anchor_source": "U-128 war diary torpedo abandonment LKP off Cape Canaveral, FL (28-25N, 80-02W)",
+        "resting_lat": 28.391947,
+        "resting_lon": -80.041422,
+        "resting_source": "NOAA AWOIS #233 Eighth Naval District / diver-verified wreck site (50 m depth)",
+        "water_depth_m": 50.0,
+        "drift_hours_est": 1.5,
+        "length_m": 141.7,
+        "beam_m": 18.3,
+        "draft_m": 8.5,
+        "freeboard_m": 4.1,
+        "displacement_tonnes": 11600.0,
+        "superstructure_or_rig_height_m": 10.4,
+        "rig_solidity": 0.28,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "ss_naeco_1942",
+        "vessel_name": "SS Naeco",
+        "year": 1942,
+        "loss_date_iso": "1942-03-23",
+        "era_group": "modern_20c",
+        "anchor_type": "lkp",
+        "anchor_lat": 34.011667,
+        "anchor_lon": -76.650000,
+        "anchor_source": "NOAA AWOIS #571 U-124 torpedo breakup LKP SE of Cape Lookout (34-00-42N, 76-39-00W)",
+        "resting_lat": 34.025350,
+        "resting_lon": -76.647944,
+        "resting_source": "NOAA AWOIS #571 F00052WD/43-44 & F00149WD/55-56 USC&GS wire-drag survey (38.1 m depth, High quality)",
+        "water_depth_m": 38.1,
+        "drift_hours_est": 1.5,
+        "length_m": 129.5,
+        "beam_m": 17.4,
+        "draft_m": 8.1,
+        "freeboard_m": 3.8,
+        "displacement_tonnes": 7900.0,
+        "superstructure_or_rig_height_m": 9.6,
+        "rig_solidity": 0.28,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "hms_senateur_duhamel_1942",
+        "vessel_name": "HMS Senateur Duhamel",
+        "year": 1942,
+        "loss_date_iso": "1942-05-06",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 34.551667,
+        "anchor_lon": -76.570556,
+        "anchor_source": "NOAA AWOIS #599 LNM19/42 (5/13/42) reported collision sinking fix off Beaufort Inlet (34-33-06N, 76-34-14W)",
+        "resting_lat": 34.550947,
+        "resting_lon": -76.601283,
+        "resting_source": "NOAA AWOIS #599 F00036WD/42 USC&GS wire-drag survey (15.0 m depth, High quality)",
+        "water_depth_m": 15.0,
+        "drift_hours_est": 0.0,
+        "length_m": 63.1,
+        "beam_m": 10.1,
+        "draft_m": 4.8,
+        "freeboard_m": 2.4,
+        "displacement_tonnes": 1350.0,
+        "superstructure_or_rig_height_m": 6.8,
+        "rig_solidity": 0.34,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "fv_old_soul_1992",
+        "vessel_name": "F/V Old Soul",
+        "year": 1992,
+        "loss_date_iso": "1992-09-08",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 32.066667,
+        "anchor_lon": -80.603333,
+        "anchor_source": "NOAA AWOIS #9340 LNM37/92 (9/8/92) 7th CGD reported sinking fix (32-04-00N, 80-36-12W)",
+        "resting_lat": 32.067919,
+        "resting_lon": -80.603786,
+        "resting_source": "NOAA AWOIS #9340 H10627/95 NOAA hydrographic survey off Hilton Head, SC (13.1 m depth, High quality)",
+        "water_depth_m": 13.1,
+        "drift_hours_est": 0.0,
+        "length_m": 18.5,
+        "beam_m": 5.3,
+        "draft_m": 2.1,
+        "freeboard_m": 1.4,
+        "displacement_tonnes": 72.0,
+        "superstructure_or_rig_height_m": 4.4,
+        "rig_solidity": 0.38,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "pc_great_white_1989",
+        "vessel_name": "P/C Great White",
+        "year": 1989,
+        "loss_date_iso": "1989-12-19",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 31.925333,
+        "anchor_lon": -80.907167,
+        "anchor_source": "NOAA AWOIS #8902 LNM51/89 (12/19/89) 7th CGD reported sinking fix (31-55-31.2N, 80-54-25.8W)",
+        "resting_lat": 31.927208,
+        "resting_lon": -80.909256,
+        "resting_source": "NOAA AWOIS #8902 H10576/94 charted wreck survey off Wassaw Sound, GA (6.5 m depth, High quality)",
+        "water_depth_m": 6.5,
+        "drift_hours_est": 0.0,
+        "length_m": 20.7,
+        "beam_m": 5.8,
+        "draft_m": 1.8,
+        "freeboard_m": 2.1,
+        "displacement_tonnes": 64.0,
+        "superstructure_or_rig_height_m": 4.5,
+        "rig_solidity": 0.44,
+        "hull_material": "wood",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    # --- Named AWOIS casualties recovered via truncated-coordinate archival audit ---
+    {
+        "wreck_id": "mount_dirfys_1936",
+        "vessel_name": "SS Mount Dirfys",
+        "year": 1936,
+        "loss_date_iso": "1936-12-26",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 33.615000,
+        "anchor_lon": -77.861944,
+        "anchor_source": "NOAA AWOIS #539 NM94/36 (12/31/36) & Chart 11536 abandonment fix on Frying Pan Shoals (33-36-54N, 77-51-43W)",
+        "resting_lat": 33.617342,
+        "resting_lon": -77.858056,
+        "resting_source": "NOAA AWOIS #539 & ENC H-9389 hydrographic survey (12 ft / 3.6 m least depth)",
+        "water_depth_m": 3.6,
+        "drift_hours_est": 0.0,
+        "length_m": 121.9,
+        "beam_m": 15.9,
+        "draft_m": 7.6,
+        "freeboard_m": 3.8,
+        "displacement_tonnes": 8200.0,
+        "superstructure_or_rig_height_m": 9.5,
+        "rig_solidity": 0.28,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "carl_o_1982",
+        "vessel_name": "Tug Carl O",
+        "year": 1982,
+        "loss_date_iso": "1982-04-14",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 18.471944,
+        "anchor_lon": -66.131944,
+        "anchor_source": "NOAA AWOIS #2779 LNM15/82 reported casualty fix near Bahia de San Juan Buoy 4 (18-28-19N, 66-07-55W)",
+        "resting_lat": 18.468417,
+        "resting_lon": -66.132389,
+        "resting_source": "NOAA AWOIS #2779 H10073/83 hydrographic survey",
+        "water_depth_m": 3.5,
+        "drift_hours_est": 0.0,
+        "length_m": 22.0,
+        "beam_m": 6.8,
+        "draft_m": 2.6,
+        "freeboard_m": 1.6,
+        "displacement_tonnes": 140.0,
+        "superstructure_or_rig_height_m": 5.5,
+        "rig_solidity": 0.35,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
+    {
+        "wreck_id": "fv_sea_gull_1993",
+        "vessel_name": "F/V Sea Gull",
+        "year": 1993,
+        "loss_date_iso": "1993-02-09",
+        "era_group": "modern_20c",
+        "anchor_type": "sps",
+        "anchor_lat": 28.965000,
+        "anchor_lon": -94.660000,
+        "anchor_source": "NOAA AWOIS #10939 LNM 6/93 (2/9/93) USCG District 8 sinking report (28/57/54.0N, 094/39/36.0W)",
+        "resting_lat": 28.969597,
+        "resting_lon": -94.660547,
+        "resting_source": "NOAA AWOIS #10939 & ENC L-1250/03 relocated hydrographic survey (45 ft / 13.7 m depth)",
+        "water_depth_m": 13.7,
+        "drift_hours_est": 0.0,
+        "length_m": 16.8,
+        "beam_m": 5.2,
+        "draft_m": 2.1,
+        "freeboard_m": 1.5,
+        "displacement_tonnes": 68.0,
+        "superstructure_or_rig_height_m": 5.0,
+        "rig_solidity": 0.32,
+        "hull_material": "steel",
+        "is_modern": True,
+        "mast_count": 0,
+        "rig_type": "unmasted_power",
+    },
 ]
 
 # Deterministic blind out-of-sample holdout IDs (strictly withheld from InverseBacktrackModel.fit;
@@ -810,6 +1138,11 @@ BLIND_HOLDOUT_IDS = {
     "ss_heredia_1942",
     "fv_little_tub_1983",
     "fv_lucky_1986",
+    "ss_oaxaca_1942",
+    "fv_lenore_1985",
+    "fv_sea_gull_1993",
+    "gunsmoke_1977",
+    "whippoor_will_1973",
 }
 
 STRICT_COORD_RE = re.compile(
@@ -1038,7 +1371,7 @@ def _load_canonical_benchmark_records(reanalysis: HistoricalReanalysisProvider) 
         u10: Optional[float] = round(dossier.environment.u10_wind_m_s, 2)
         v10: Optional[float] = round(dossier.environment.v10_wind_m_s, 2)
         wind_src = "archival_dossier_storm"
-        if dossier.loss_date_iso and dossier.year >= 1836:
+        if dossier.loss_date_iso and dossier.year >= 1800:
             snap = reanalysis.get_forcing(dossier.lkp.lat, dossier.lkp.lon, dossier.loss_date_iso)
             if snap is not None:
                 wind_src = snap.source
@@ -1081,22 +1414,50 @@ def _load_canonical_benchmark_records(reanalysis: HistoricalReanalysisProvider) 
     return records
 
 
+def _load_external_paired_json(path: Path) -> List[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    recs = raw.get("records", raw) if isinstance(raw, dict) else raw
+    return [dict(r) for r in recs if isinstance(r, dict)]
+
+
 def main() -> int:
+    include_llm_mined = ("--no-llm-mined" not in sys.argv) or ("--include-llm-mined" in sys.argv)
     etopo = load_etopo_bathymetry(resolve_best_bathymetry_path())
     coast = get_cached_coastline_mask()
     reanalysis = HistoricalReanalysisProvider(allow_network=True)
 
     final_records: List[Dict[str, Any]] = []
     seen_keys = set()
+    seen_ids = set()
 
-    # 1. Enrich verified primary-source non-benchmark pairs with ERA5 / 20CRv3 wind at (anchor_lat, anchor_lon)
-    for raw_rec in VERIFIED_PRIMARY_PAIRS:
+    combined_primary = list(VERIFIED_PRIMARY_PAIRS) + _load_external_paired_json(UBOAT_BOEM_PATH)
+    if include_llm_mined:
+        combined_primary.extend(_load_external_paired_json(LLM_MINED_PAIRED_PATH))
+
+    # 1. Enrich verified primary-source, U-Boat/BOEM, & named LLM-mined pairs with ERA5 / 20CRv3 / ICOADS forcing
+    for raw_rec in combined_primary:
         rec = dict(raw_rec)
+        for extra_k in ("candidate_id", "llm_confidence", "offset_km", "evidence_quote"):
+            rec.pop(extra_k, None)
         wid = rec["wreck_id"]
-        seen_keys.add(_norm_key(rec["vessel_name"]))
+        nk = _norm_key(rec["vessel_name"])
+        if wid in seen_ids or (nk and nk in seen_keys):
+            continue
+        if any(
+            bad in rec["vessel_name"].upper()
+            for bad in ("UNKNOWN", "UNIDENTIFIED", "UNSPECIFIED", "SHRIMP BOAT", "22 FT F/V", "TX 7801-WS")
+        ):
+            continue
+        seen_ids.add(wid)
+        if nk:
+            seen_keys.add(nk)
         rec["benchmark_role"] = "blind_holdout" if wid in BLIND_HOLDOUT_IDS else "calibration"
-        u10, v10, wind_src = None, None, "climatology_fallback"
-        if rec.get("loss_date_iso") and int(rec["year"]) >= 1836:
+        u10, v10, wind_src = rec.get("u10_wind_m_s"), rec.get("v10_wind_m_s"), rec.get("reanalysis_wind_source") or "climatology_fallback"
+        # Preserve documented pre-1851 hurricane eyewitness vectors where IBTrACS does not exist
+        has_pre1851_hurricane = (u10 is not None and v10 is not None and int(rec["year"]) < 1851)
+        if not has_pre1851_hurricane and rec.get("loss_date_iso") and int(rec["year"]) >= 1800:
             snap = reanalysis.get_forcing(float(rec["anchor_lat"]), float(rec["anchor_lon"]), rec["loss_date_iso"])
             if snap is not None:
                 u10 = round(snap.u10_wind_m_s, 2)
@@ -1160,14 +1521,11 @@ def main() -> int:
             continue
 
         coords = _extract_coords(clean_hist)
-        # Skip records that only record a <150 m NAD27->NAD83 datum shift
-        if any(haversine_distance_m(la, lo, rest_lat, rest_lon) < 150.0 for la, lo, _, _ in coords):
-            continue
 
         best = None
         for la, lo, s_idx, e_idx in coords:
             dist_m = haversine_distance_m(la, lo, rest_lat, rest_lon)
-            if not (200.0 <= dist_m <= 35000.0):
+            if not (220.0 <= dist_m <= 35000.0):
                 continue
             if coast is not None and coast.is_land(la, lo):
                 continue
@@ -1270,6 +1628,15 @@ def main() -> int:
         "records": final_records,
     }
     PAIRED_OUT_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    from src.models.inverse_backtracker import InverseBacktrackModel, load_paired_found_wrecks
+
+    inv_out = REPO_ROOT / "data/processed/inverse_backtracker_model.pkl"
+    inv_model = InverseBacktrackModel().fit(
+        load_paired_found_wrecks(PAIRED_OUT_PATH),
+        exclude_blind_holdout=True,
+        exclude_benchmarks=True,
+    )
+    inv_model.save(inv_out)
     print(
         f"Wrote {len(final_records)} paired found wrecks -> {PAIRED_OUT_PATH} "
         f"(calibration={n_cal}, curated_benchmark={n_bench}, blind_holdout={n_blind}, "

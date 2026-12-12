@@ -62,31 +62,70 @@ class VesselExtractionRecord(BaseModel):
 
 
 class EpistemicPrior(BaseModel):
-    """Calibrated statistical prior covariance derived from archival provenance tiers."""
+    """Calibrated statistical prior covariance derived from archival provenance tiers.
+
+    Supports both isotropic position uncertainty (`spatial_prior_std_nmi`) and era-specific
+    anisotropic navigation ellipses (`lat_prior_std_nmi` vs. `lon_prior_std_nmi` plus optional
+    east/north dead-reckoning current bias in nautical miles). Note that index 0 of
+    `spatial_covariance_matrix_m2` corresponds to East-West (`dx_m`, longitude) and index 1
+    corresponds to North-South (`dy_m`, latitude).
+    """
 
     source_credibility_tier: Literal[1, 2, 3] = Field(
         default=2, description="Archival reliability tier (1=highest, 3=lowest)"
     )
     provenance_type: str = Field(default="convoy_sighting")
     spatial_prior_std_nmi: float = Field(default=8.0, gt=0)
+    lat_prior_std_nmi: Optional[float] = Field(default=None, gt=0)
+    lon_prior_std_nmi: Optional[float] = Field(default=None, gt=0)
+    east_bias_nmi: float = Field(default=0.0)
+    north_bias_nmi: float = Field(default=0.0)
     temporal_prior_std_hours: float = Field(default=6.0, gt=0)
     spatial_covariance_matrix_m2: List[List[float]] = Field(default_factory=list)
 
+    @property
+    def effective_lat_std_nmi(self) -> float:
+        """Return effective 1-sigma North-South (latitude) uncertainty in nautical miles."""
+        if self.lat_prior_std_nmi is not None:
+            return float(self.lat_prior_std_nmi)
+        if len(self.spatial_covariance_matrix_m2) == 2 and len(self.spatial_covariance_matrix_m2[1]) == 2:
+            val = float(self.spatial_covariance_matrix_m2[1][1])
+            if val > 0.0:
+                return (val**0.5) / METERS_PER_NAUTICAL_MILE
+        return float(self.spatial_prior_std_nmi)
+
+    @property
+    def effective_lon_std_nmi(self) -> float:
+        """Return effective 1-sigma East-West (longitude) uncertainty in nautical miles."""
+        if self.lon_prior_std_nmi is not None:
+            return float(self.lon_prior_std_nmi)
+        if len(self.spatial_covariance_matrix_m2) == 2 and len(self.spatial_covariance_matrix_m2[0]) == 2:
+            val = float(self.spatial_covariance_matrix_m2[0][0])
+            if val > 0.0:
+                return (val**0.5) / METERS_PER_NAUTICAL_MILE
+        return float(self.spatial_prior_std_nmi)
+
     def model_post_init(self, __context: Any) -> None:
-        """Compute spatial covariance matrix if not provided."""
+        """Compute 2x2 [East, North] spatial covariance matrix in m^2 if not explicitly supplied."""
         if not self.spatial_covariance_matrix_m2:
-            std_meters = self.spatial_prior_std_nmi * METERS_PER_NAUTICAL_MILE
-            variance = std_meters**2
+            lon_std_m = (
+                self.lon_prior_std_nmi if self.lon_prior_std_nmi is not None else self.spatial_prior_std_nmi
+            ) * METERS_PER_NAUTICAL_MILE
+            lat_std_m = (
+                self.lat_prior_std_nmi if self.lat_prior_std_nmi is not None else self.spatial_prior_std_nmi
+            ) * METERS_PER_NAUTICAL_MILE
             self.spatial_covariance_matrix_m2 = [
-                [variance, 0.0],
-                [0.0, variance],
+                [lon_std_m**2, 0.0],
+                [0.0, lat_std_m**2],
             ]
 
     def sample_initial_position(
         self, lkp_lat: float, lkp_lon: float, rng: Optional[np.random.Generator] = None
     ) -> Tuple[float, float]:
-        """Sample a perturbed initial particle position around LKP using spatial covariance."""
+        """Sample a perturbed initial particle position around LKP using anisotropic covariance and bias."""
         gen = rng if rng is not None else np.random.default_rng()
+        mean_dx_m = self.east_bias_nmi * METERS_PER_NAUTICAL_MILE
+        mean_dy_m = self.north_bias_nmi * METERS_PER_NAUTICAL_MILE
         if self.spatial_covariance_matrix_m2:
             cov = np.asarray(self.spatial_covariance_matrix_m2, dtype=np.float64)
             if cov.shape == (2, 2) and np.all(np.isfinite(cov)):
@@ -95,7 +134,7 @@ class EpistemicPrior(BaseModel):
                     eigvals = np.linalg.eigvalsh(sym_cov)
                     if float(eigvals.min()) >= -1e-6:
                         sample = gen.multivariate_normal(
-                            [0.0, 0.0],
+                            [mean_dx_m, mean_dy_m],
                             np.maximum(sym_cov, 0.0) if float(eigvals.min()) < 0 else sym_cov,
                         )
                         d_lat, d_lon = meters_to_lat_lon_offsets(float(sample[0]), float(sample[1]), lkp_lat)
@@ -103,9 +142,10 @@ class EpistemicPrior(BaseModel):
                 except np.linalg.LinAlgError:
                     pass
 
-        std_meters = self.spatial_prior_std_nmi * METERS_PER_NAUTICAL_MILE
-        dx_m = float(gen.normal(loc=0.0, scale=std_meters))
-        dy_m = float(gen.normal(loc=0.0, scale=std_meters))
+        lon_std_m = self.effective_lon_std_nmi * METERS_PER_NAUTICAL_MILE
+        lat_std_m = self.effective_lat_std_nmi * METERS_PER_NAUTICAL_MILE
+        dx_m = float(gen.normal(loc=mean_dx_m, scale=lon_std_m))
+        dy_m = float(gen.normal(loc=mean_dy_m, scale=lat_std_m))
         d_lat, d_lon = meters_to_lat_lon_offsets(dx_m, dy_m, lkp_lat)
         return lkp_lat + d_lat, lkp_lon + d_lon
 

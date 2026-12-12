@@ -90,6 +90,60 @@ def serialize_case_for_map(case_key: str, res: CaseBenchmarkResult) -> Dict[str,
         if t.epistemic_prior is not None
         else 5556.0
     )
+    prior_lat_std_m = (
+        float(t.epistemic_prior.effective_lat_std_nmi) * 1852.0
+        if t.epistemic_prior is not None
+        else prior_std_m
+    )
+    prior_lon_std_m = (
+        float(t.epistemic_prior.effective_lon_std_nmi) * 1852.0
+        if t.epistemic_prior is not None
+        else prior_std_m
+    )
+    east_bias_m = float(t.epistemic_prior.east_bias_nmi) * 1852.0 if t.epistemic_prior is not None else 0.0
+    north_bias_m = float(t.epistemic_prior.north_bias_nmi) * 1852.0 if t.epistemic_prior is not None else 0.0
+
+    neg_surveys_payload: List[Dict[str, Any]] = []
+    for ns in getattr(t, "negative_surveys", ()):
+        neg_surveys_payload.append({
+            "survey_name": ns.survey_name,
+            "year": ns.year,
+            "detection_probability": round(float(ns.detection_probability), 3),
+            "notes": ns.notes,
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[round(float(lo), 6), round(float(la), 6)] for lo, la in ns.polygon_lon_lat]],
+            },
+        })
+
+    alt_hyps = getattr(t, "alternative_hypotheses", ())
+    prim_w = max(1e-4, float(getattr(t, "primary_hypothesis_weight", 1.0)))
+    tot_w = prim_w + sum(max(1e-4, float(h.weight)) for h in alt_hyps)
+    hyps_payload: List[Dict[str, Any]] = []
+    if alt_hyps:
+        hyps_payload.append({
+            "hypothesis_id": "primary",
+            "label": "Primary Archival LKP",
+            "weight_pct": round(100.0 * prim_w / tot_w, 1),
+            "lat": round(float(t.lkp_lat), 5),
+            "lon": round(float(t.lkp_lon), 5),
+            "drift_hours": float(t.drift_duration_hours),
+            "source_citation": t.epistemic_prior.provenance_type if t.epistemic_prior else "primary_dossier",
+        })
+        for ah in alt_hyps:
+            hyps_payload.append({
+                "hypothesis_id": ah.hypothesis_id,
+                "label": ah.label,
+                "weight_pct": round(100.0 * max(1e-4, float(ah.weight)) / tot_w, 1),
+                "lat": round(float(ah.lkp_lat), 5),
+                "lon": round(float(ah.lkp_lon), 5),
+                "drift_hours": float(
+                    ah.drift_duration_hours if ah.drift_duration_hours is not None else t.drift_duration_hours
+                ),
+                "source_citation": ah.source_citation,
+            })
+
+    citations_payload = list(getattr(t, "source_citations", ()))
 
     return {
         "case_key": case_key,
@@ -114,6 +168,10 @@ def serialize_case_for_map(case_key: str, res: CaseBenchmarkResult) -> Dict[str,
             "lat": round(float(t.lkp_lat), 5),
             "lon": round(float(t.lkp_lon), 5),
             "prior_std_m": round(prior_std_m, 1),
+            "prior_lat_std_m": round(prior_lat_std_m, 1),
+            "prior_lon_std_m": round(prior_lon_std_m, 1),
+            "east_bias_m": round(east_bias_m, 1),
+            "north_bias_m": round(north_bias_m, 1),
             "naive_radius_m": round(float(t.naive_uncertainty_radius_nmi) * 1852.0, 1),
             "credibility_tier": int(t.epistemic_prior.source_credibility_tier) if t.epistemic_prior else 2,
             "provenance": t.epistemic_prior.provenance_type if t.epistemic_prior else "archival",
@@ -163,8 +221,12 @@ def serialize_case_for_map(case_key: str, res: CaseBenchmarkResult) -> Dict[str,
             "current_source": bi.current_source_label if bi else "constant",
             "inverse_check": bi.inverse_check_label if bi else "none",
             "has_bwd_overlap": bool(kde.has_overlap) if kde else False,
+            "negative_surveys_applied": int(kde.negative_surveys_applied) if kde else 0,
         },
         "contours": contours,
+        "negative_surveys": neg_surveys_payload,
+        "hypotheses": hyps_payload,
+        "source_citations": citations_payload,
         "forward_particles": fwd_points,
         "backward_particles": bwd_points,
         "post_depositional": (
@@ -266,6 +328,7 @@ const map = L.map("map", { center: [24.5, -78.0], zoom: 6, layers: [oceanTiles, 
 
 const contourGroup = L.layerGroup().addTo(map);
 const anchorGroup = L.layerGroup().addTo(map);
+const surveyGroup = L.layerGroup().addTo(map);
 const particleGroup = L.layerGroup().addTo(map);
 const postGroup = L.layerGroup().addTo(map);
 const naiveGroup = L.layerGroup();
@@ -274,7 +337,8 @@ L.control.layers(
   { "ESRI Ocean Bathymetry": oceanTiles, "CartoDB Dark": darkTiles, "OpenStreetMap": osmTiles },
   {
     "HPD Search Contours (50/80/95%)": contourGroup,
-    "LKP, Evidence & MAP Centroid": anchorGroup,
+    "LKP, Hypotheses & MAP Centroid": anchorGroup,
+    "Prior Negative Surveys": surveyGroup,
     "Forward / Backward Particles": particleGroup,
     "Post-Depositional Scatter": postGroup,
     "Naive Historical Search Circle": naiveGroup
@@ -309,6 +373,7 @@ function renderCase(key) {
   if (!c) return;
   contourGroup.clearLayers();
   anchorGroup.clearLayers();
+  surveyGroup.clearLayers();
   particleGroup.clearLayers();
   postGroup.clearLayers();
   naiveGroup.clearLayers();
@@ -321,11 +386,44 @@ function renderCase(key) {
     color: "#6b7c93", weight: 1.5, dashArray: "6 6", fillOpacity: 0.04
   }).bindPopup(`<b>Naive Archival Uncertainty Radius</b><br>${(c.lkp.naive_radius_m / 1852).toFixed(1)} nmi (${c.metrics.naive_area_km2} km&sup2;)`).addTo(naiveGroup);
 
-  // Epistemic prior 1-sigma & 2-sigma rings around LKP
-  L.circle([c.lkp.lat, c.lkp.lon], {
-    radius: c.lkp.prior_std_m,
+  // Era-calibrated anisotropic 1-sigma navigation ellipse around LKP
+  const latStdM = c.lkp.prior_lat_std_m || c.lkp.prior_std_m;
+  const lonStdM = c.lkp.prior_lon_std_m || c.lkp.prior_std_m;
+  const cosLat = Math.max(0.08, Math.cos(c.lkp.lat * Math.PI / 180.0));
+  const ellPts = [];
+  for (let i = 0; i <= 48; i++) {
+    const th = (2.0 * Math.PI * i) / 48.0;
+    const dx = (c.lkp.east_bias_m || 0) + lonStdM * Math.cos(th);
+    const dy = (c.lkp.north_bias_m || 0) + latStdM * Math.sin(th);
+    ellPts.push([c.lkp.lat + dy / 111139.0, c.lkp.lon + dx / (111139.0 * cosLat)]);
+  }
+  L.polygon(ellPts, {
     color: "#38bdf8", weight: 1.5, dashArray: "4 4", fillColor: "#38bdf8", fillOpacity: 0.06
-  }).bindPopup(`<b>LKP Epistemic Prior (1&sigma;)</b><br>&sigma; = ${(c.lkp.prior_std_m / 1852).toFixed(1)} nmi (Tier ${c.lkp.credibility_tier})`).addTo(anchorGroup);
+  }).bindPopup(
+    `<b>LKP Navigation Prior (1&sigma;)</b><br>&sigma;<sub>lat</sub> = ${(latStdM / 1852).toFixed(1)} nmi, &sigma;<sub>lon</sub> = ${(lonStdM / 1852).toFixed(1)} nmi (Tier ${c.lkp.credibility_tier})`
+  ).addTo(anchorGroup);
+
+  // Prior negative-survey polygons (Bayesian post-survey attenuation)
+  (c.negative_surveys || []).forEach((ns) => {
+    const sLayer = L.geoJSON(ns.geometry, {
+      style: { color: "#f43f5e", weight: 1.8, dashArray: "5 5", fillColor: "#64748b", fillOpacity: 0.16 }
+    }).bindPopup(
+      `<b>Prior Negative Survey</b><br>${esc(ns.survey_name)}${ns.year ? " (" + ns.year + ")" : ""}<br>P<sub>detect</sub>: <b>${Math.round(ns.detection_probability * 100)}%</b><br>${esc(ns.notes || "")}`
+    ).addTo(surveyGroup);
+    const sb = sLayer.getBounds();
+    if (sb.isValid()) boundsPts.push([sb.getSouth(), sb.getWest()], [sb.getNorth(), sb.getEast()]);
+  });
+
+  // Alternative hypothesis LKP pins
+  (c.hypotheses || []).forEach((hyp) => {
+    if (hyp.hypothesis_id === "primary") return;
+    boundsPts.push([hyp.lat, hyp.lon]);
+    L.circleMarker([hyp.lat, hyp.lon], {
+      radius: 6.5, color: "#06b6d4", weight: 2.2, fillColor: "#cffafe", fillOpacity: 0.92
+    }).bindPopup(
+      `<b>Alternative Hypothesis (${hyp.weight_pct}%)</b><br>${esc(hyp.label)}<br>Coords: ${fmtCoord(hyp.lat, hyp.lon)}<br>Source: ${esc(hyp.source_citation || "archival")}`
+    ).addTo(anchorGroup);
+  });
 
   // True non-rectangular 95%, 80%, 50% HPD polygons
   const styles = {
@@ -444,6 +542,18 @@ function renderCase(key) {
       <tr><td>Ballast Scour Depth</td><td>${postSum.ballast_mound_scour_depth_m} m</td></tr>
     </table>` : "";
 
+  const hypHtml = (c.hypotheses && c.hypotheses.length > 1) ? `
+    <h2>Archival LKP Hypotheses</h2>
+    <table class="kv">
+      ${c.hypotheses.map((h) => `<tr><td>${esc(h.label)} (${h.weight_pct}%)</td><td>${fmtCoord(h.lat, h.lon)}</td></tr>`).join("")}
+    </table>` : "";
+
+  const survHtml = (c.negative_surveys && c.negative_surveys.length > 0) ? `
+    <h2>Prior Negative Surveys</h2>
+    <table class="kv">
+      ${c.negative_surveys.map((s) => `<tr><td>${esc(s.survey_name)}</td><td>P_det=${Math.round(s.detection_probability * 100)}%</td></tr>`).join("")}
+    </table>` : "";
+
   document.getElementById("caseMeta").innerHTML = `
     <div>
       <span class="badge ${c.is_missing_target ? "badge-missing" : "badge-bench"}">${c.is_missing_target ? "UNFOUND TARGET" : "BENCHMARK"}</span>
@@ -481,6 +591,8 @@ function renderCase(key) {
       <tr><td>Inverse Check</td><td>${esc(c.metrics.inverse_check)}</td></tr>
       <tr><td>Downstream Clue</td><td>${c.downstream_evidence ? "+" + c.downstream_evidence.hours_after_sink + " h (" + (c.metrics.has_bwd_overlap ? "fused" : "disjoint") + ")" : "None"}</td></tr>
     </table>
+    ${hypHtml}
+    ${survHtml}
     ${gtHtml}
     ${postHtml}
     <h2>Legend</h2>

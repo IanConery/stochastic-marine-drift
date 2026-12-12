@@ -1,7 +1,7 @@
 """Historical ground-truth validation suite and missing-shipwreck bi-directional search registry.
 
 Integrates:
-  - Canonical YAML case dossiers in `cases/benchmarks/*.yaml` and `cases/missing/*.yaml`
+  - Canonical YAML case dossiers in `cases/benchmarks/*.yaml` and `cases/missing/<case_id>/dossier.yaml`
   - NOAA ETOPO 2022 30s / ETOPO1 bathymetry and 10m vector coastlines
   - NOAA IBTrACS v04r01 cyclone tracks (1851-2026) and ERA5 / 20CRv3 reanalysis winds
   - Bathymetric reef grounding (`GROUNDED_ON_REEF`) and deep-water foundering (`FOUNDERED` + 3D descent)
@@ -11,7 +11,7 @@ Integrates:
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from src.ingest.schemas import EpistemicPrior
@@ -19,6 +19,8 @@ from src.models.bidirectional_search import (
     BiDirectionalSearchEngine,
     BiDirectionalSearchResult,
     DownstreamEvidence,
+    NegativeSurveyZone,
+    SearchHypothesis,
 )
 from src.models.post_depositional import PostDepositionalDispersalModel, PostDepositionalSiteState
 from src.modules.data_loaders import REPO_ROOT
@@ -100,6 +102,11 @@ class HistoricalWreckTarget:
     epistemic_prior: Optional[EpistemicPrior] = None
     downstream_evidence: Optional[DownstreamEvidence] = None
     is_missing_target: bool = False
+    negative_surveys: Tuple[NegativeSurveyZone, ...] = ()
+    alternative_hypotheses: Tuple[SearchHypothesis, ...] = ()
+    primary_hypothesis_weight: float = 1.0
+    source_citations: Tuple[Dict[str, Any], ...] = ()
+    psychology_config: Optional[Any] = None
 
 
 def looe_bathymetry(lat: float, lon: float) -> float:
@@ -110,7 +117,7 @@ def looe_bathymetry(lat: float, lon: float) -> float:
 
 
 # -------------------------------------------------------------------------
-# Canonical YAML Registry Loading (cases/benchmarks/*.yaml & cases/missing/*.yaml)
+# Canonical YAML Registry Loading (cases/benchmarks/*.yaml & cases/missing/<case_id>/dossier.yaml)
 # -------------------------------------------------------------------------
 
 _BENCHMARK_YAML_MAP: Dict[str, str] = {
@@ -127,12 +134,18 @@ _BENCHMARK_YAML_MAP: Dict[str, str] = {
 }
 
 _MISSING_YAML_MAP: Dict[str, str] = {
-    "marine_sulphur_queen_1963": "marine_sulphur_queen_1963.yaml",
-    "plate_fleet_1715_consort": "plate_fleet_1715_consort.yaml",
-    "uss_cyclops_1918": "uss_cyclops_1918.yaml",
-    "uss_sea_hawk_1919": "uss_sea_hawk_1919.yaml",
-    "hms_atalanta_1880": "hms_atalanta_1880.yaml",
-    "ss_sylvia_l_ossa_1976": "ss_sylvia_l_ossa_1976.yaml",
+    "marine_sulphur_queen_1963": "marine_sulphur_queen_1963/dossier.yaml",
+    "plate_fleet_1715_consort": "plate_fleet_1715_consort/dossier.yaml",
+    "uss_cyclops_1918": "uss_cyclops_1918/dossier.yaml",
+    "uss_sea_hawk_1919": "uss_sea_hawk_1919/dossier.yaml",
+    "hms_atalanta_1880": "hms_atalanta_1880/dossier.yaml",
+    "ss_sylvia_l_ossa_1976": "ss_sylvia_l_ossa_1976/dossier.yaml",
+    "san_miguel_1551": "san_miguel_1551/dossier.yaml",
+    "nuestra_senora_del_juncal_1631": "nuestra_senora_del_juncal_1631/dossier.yaml",
+    "santisima_trinidad_1711": "santisima_trinidad_1711/dossier.yaml",
+    "hms_persian_1813": "hms_persian_1813/dossier.yaml",
+    "ss_cubadist_1920": "ss_cubadist_1920/dossier.yaml",
+    "im_alone_1929": "im_alone_1929/dossier.yaml",
 }
 
 
@@ -237,9 +250,11 @@ class HistoricalBenchmarkRunner:
         use_inverse_check: bool = True,
         enable_tides: bool = True,
         run_pinn_check: bool = True,
+        crew_psychology_mode: Optional[str] = None,
     ) -> None:
         self.num_particles = num_particles
         self.dt_seconds = dt_seconds
+        self.crew_psychology_mode = crew_psychology_mode
         self.engine = BiDirectionalSearchEngine(
             num_particles=num_particles,
             dt_seconds=dt_seconds,
@@ -283,10 +298,15 @@ class HistoricalBenchmarkRunner:
             historical_storm=target.historical_storm,
             bathymetry_source=target.bathymetry_source,
             downstream_evidence=target.downstream_evidence,
+            negative_surveys=target.negative_surveys,
+            alternative_hypotheses=target.alternative_hypotheses,
+            primary_hypothesis_weight=target.primary_hypothesis_weight,
             ground_truth_lat=target.ground_truth_lat,
             ground_truth_lon=target.ground_truth_lon,
             run_forensic_roundtrip=run_forensic_roundtrip,
             rng_seed=rng_seed,
+            psychology_config=target.psychology_config,
+            crew_psychology_mode=self.crew_psychology_mode,
         )
 
         # Use joint KDE posterior samples if bi-directional overlap succeeded; else forward terminal cloud

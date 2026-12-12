@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 import yaml
 
+from src.ingest.epistemic import build_era_anisotropic_prior
 from src.ingest.schemas import EpistemicPrior
 from src.modules.extreme_event import TropicalCyclone
 from src.profiles.presets import (
@@ -119,6 +120,10 @@ class LKPSpec(BaseModel):
     credibility_tier: Literal[1, 2, 3] = 2
     provenance_type: str = "archival_record"
     spatial_std_nmi: float = Field(default=6.0, gt=0.0)
+    lat_std_nmi: Optional[float] = Field(default=None, gt=0.0)
+    lon_std_nmi: Optional[float] = Field(default=None, gt=0.0)
+    east_bias_nmi: float = 0.0
+    north_bias_nmi: float = 0.0
     temporal_std_hours: float = Field(default=4.0, ge=0.0)
     naive_radius_nmi: float = Field(default=30.0, gt=0.0)
     drift_duration_hours: float = Field(default=10.0, gt=0.0)
@@ -184,6 +189,62 @@ class GroundTruthSpec(BaseModel):
     lon: float = Field(..., ge=-180.0, le=180.0)
 
 
+class SourceCitationSpec(BaseModel):
+    """Weighted archival source citation with provenance credibility tier."""
+
+    citation: str
+    credibility_tier: Literal[1, 2, 3] = 2
+    weight: float = Field(default=1.0, gt=0.0)
+    notes: str = ""
+
+
+class NegativeSurveySpec(BaseModel):
+    """Prior side-scan sonar / magnetometer survey area with negative wreck detection."""
+
+    survey_name: str
+    year: Optional[int] = None
+    detection_probability: float = Field(default=0.80, gt=0.0, le=0.99)
+    bbox_lon_lat: Optional[List[float]] = None  # [lon_min, lat_min, lon_max, lat_max]
+    polygon_lon_lat: Optional[List[List[float]]] = None  # [[lon, lat], ...]
+    notes: str = ""
+
+
+class AlternativeHypothesisSpec(BaseModel):
+    """Alternative candidate LKP, drift duration, or wind/storm scenario for multi-hypothesis mixture search."""
+
+    hypothesis_id: str
+    label: str
+    weight: float = Field(default=0.35, gt=0.0)
+    lkp_lat: float = Field(..., ge=-90.0, le=90.0)
+    lkp_lon: float = Field(..., ge=-180.0, le=180.0)
+    drift_duration_hours: Optional[float] = Field(default=None, gt=0.0)
+    spatial_std_nmi: Optional[float] = Field(default=None, gt=0.0)
+    u10_wind_m_s: Optional[float] = None
+    v10_wind_m_s: Optional[float] = None
+    source_citation: str = ""
+
+
+class CrewPsychologySpec(BaseModel):
+    """Experimental human & captain decision-making parameters for YAML case dossiers."""
+
+    mode: Literal["off", "on", "compare"] = "off"
+    flag: Optional[str] = None
+    service_type: Optional[str] = None
+    persona_preset: Optional[str] = None
+    captain_name: Optional[str] = None
+    loss_frame_risk_seeking: Optional[float] = None
+    local_shoal_familiarity: Optional[float] = None
+    plan_continuation_bias: Optional[float] = None
+    crisis_composure: Optional[float] = None
+    tactical_beaching_affinity: Optional[float] = None
+    delta_w_crew: float = 0.0
+    delta_w_plunder_cargo: float = 0.0
+    delta_w_evasion: float = 0.0
+    delta_w_duty: float = 0.0
+    helm_survival_prior: float = Field(default=0.65, ge=0.05, le=0.95)
+    evidence_citations: List[str] = Field(default_factory=list)
+
+
 class WreckCaseDossier(BaseModel):
     """Complete, human-auditable YAML case dossier for missing or benchmark shipwreck search."""
 
@@ -194,23 +255,38 @@ class WreckCaseDossier(BaseModel):
     is_missing_target: bool = True
     description: str = ""
     sources: List[str] = Field(default_factory=list)
+    source_citations: List[SourceCitationSpec] = Field(default_factory=list)
+    primary_hypothesis_weight: float = Field(default=1.0, gt=0.0)
+    alternative_hypotheses: List[AlternativeHypothesisSpec] = Field(default_factory=list)
+    negative_surveys: List[NegativeSurveySpec] = Field(default_factory=list)
     vessel: VesselDimensionsSpec = Field(default_factory=VesselDimensionsSpec)
     lkp: LKPSpec
     environment: EnvironmentSpec = Field(default_factory=EnvironmentSpec)
     downstream_evidence: Optional[DownstreamEvidenceSpec] = None
     ground_truth: Optional[GroundTruthSpec] = None
+    crew_psychology: Optional[CrewPsychologySpec] = None
 
     def to_historical_wreck_target(self) -> "HistoricalWreckTarget":
         """Convert dossier into a HistoricalWreckTarget ready for HistoricalBenchmarkRunner."""
-        from src.models.bidirectional_search import DownstreamEvidence
+        from src.models.bidirectional_search import (
+            DownstreamEvidence,
+            NegativeSurveyZone,
+            SearchHypothesis,
+        )
         from src.models.validation import HistoricalWreckTarget
 
         profile = self.vessel.to_vessel_profile(class_name=self.case_id)
-        prior = EpistemicPrior(
-            source_credibility_tier=self.lkp.credibility_tier,
+        prior: EpistemicPrior = build_era_anisotropic_prior(
+            year=self.year,
+            credibility_tier=self.lkp.credibility_tier,
             provenance_type=self.lkp.provenance_type,
-            spatial_prior_std_nmi=self.lkp.spatial_std_nmi,
-            temporal_prior_std_hours=max(0.1, self.lkp.temporal_std_hours),
+            base_std_nmi=self.lkp.spatial_std_nmi,
+            temporal_std_hours=max(0.1, self.lkp.temporal_std_hours),
+            anchor_type=self.lkp.anchor_type,
+            lat_std_nmi=self.lkp.lat_std_nmi,
+            lon_std_nmi=self.lkp.lon_std_nmi,
+            east_bias_nmi=self.lkp.east_bias_nmi,
+            north_bias_nmi=self.lkp.north_bias_nmi,
         )
         ev = None
         if self.downstream_evidence is not None:
@@ -223,6 +299,104 @@ class WreckCaseDossier(BaseModel):
                 evidence_profile=FLOATING_DEBRIS_PROFILE,
             )
         storm = self.environment.archival_storm.to_cyclone() if self.environment.archival_storm else None
+        neg_zones = tuple(
+            NegativeSurveyZone.from_bbox_or_polygon(
+                survey_name=ns.survey_name,
+                detection_probability=ns.detection_probability,
+                bbox_lon_lat=ns.bbox_lon_lat,
+                polygon_lon_lat=ns.polygon_lon_lat,
+                year=ns.year,
+                notes=ns.notes,
+            )
+            for ns in self.negative_surveys
+        )
+        alt_hyps = tuple(
+            SearchHypothesis(
+                hypothesis_id=ah.hypothesis_id,
+                label=ah.label,
+                weight=ah.weight,
+                lkp_lat=ah.lkp_lat,
+                lkp_lon=ah.lkp_lon,
+                drift_duration_hours=ah.drift_duration_hours,
+                prior=build_era_anisotropic_prior(
+                    year=self.year,
+                    credibility_tier=self.lkp.credibility_tier,
+                    provenance_type=self.lkp.provenance_type,
+                    base_std_nmi=ah.spatial_std_nmi if ah.spatial_std_nmi is not None else self.lkp.spatial_std_nmi,
+                    temporal_std_hours=max(0.1, self.lkp.temporal_std_hours),
+                    anchor_type=self.lkp.anchor_type,
+                ),
+                u10_wind_m_s=ah.u10_wind_m_s,
+                v10_wind_m_s=ah.v10_wind_m_s,
+                source_citation=ah.source_citation,
+            )
+            for ah in self.alternative_hypotheses
+        )
+        citations = tuple(
+            {
+                "citation": sc.citation,
+                "credibility_tier": int(sc.credibility_tier),
+                "weight": float(sc.weight),
+                "notes": sc.notes,
+            }
+            for sc in self.source_citations
+        )
+        psych_cfg = None
+        if self.crew_psychology is not None:
+            from src.psychology.persona import CaptainPersonaProfile, resolve_captain_persona
+            from src.psychology.policy import CrewPsychologyConfig
+
+            cp = self.crew_psychology
+            base_p = resolve_captain_persona(cp.persona_preset or cp.captain_name, vessel_name=self.vessel_name, year=self.year)
+            if any(
+                v is not None
+                for v in (
+                    cp.captain_name,
+                    cp.loss_frame_risk_seeking,
+                    cp.local_shoal_familiarity,
+                    cp.plan_continuation_bias,
+                    cp.crisis_composure,
+                    cp.tactical_beaching_affinity,
+                )
+            ):
+                persona = CaptainPersonaProfile(
+                    captain_name=cp.captain_name or base_p.captain_name,
+                    loss_frame_risk_seeking=(
+                        cp.loss_frame_risk_seeking if cp.loss_frame_risk_seeking is not None else base_p.loss_frame_risk_seeking
+                    ),
+                    local_shoal_familiarity=(
+                        cp.local_shoal_familiarity if cp.local_shoal_familiarity is not None else base_p.local_shoal_familiarity
+                    ),
+                    plan_continuation_bias=(
+                        cp.plan_continuation_bias if cp.plan_continuation_bias is not None else base_p.plan_continuation_bias
+                    ),
+                    crisis_composure=cp.crisis_composure if cp.crisis_composure is not None else base_p.crisis_composure,
+                    tactical_beaching_affinity=(
+                        cp.tactical_beaching_affinity
+                        if cp.tactical_beaching_affinity is not None
+                        else base_p.tactical_beaching_affinity
+                    ),
+                    delta_w_crew=cp.delta_w_crew if cp.delta_w_crew != 0.0 else base_p.delta_w_crew,
+                    delta_w_plunder_cargo=(
+                        cp.delta_w_plunder_cargo if cp.delta_w_plunder_cargo != 0.0 else base_p.delta_w_plunder_cargo
+                    ),
+                    delta_w_evasion=cp.delta_w_evasion if cp.delta_w_evasion != 0.0 else base_p.delta_w_evasion,
+                    delta_w_duty=cp.delta_w_duty if cp.delta_w_duty != 0.0 else base_p.delta_w_duty,
+                    evidence_citations=cp.evidence_citations or list(base_p.evidence_citations),
+                )
+            else:
+                persona = base_p
+            psych_cfg = CrewPsychologyConfig.build(
+                mode=cp.mode,
+                year=self.year,
+                vessel_name=self.vessel_name,
+                description=self.description,
+                flag=cp.flag,
+                service_type=cp.service_type,
+                captain_persona=persona,
+                helm_survival_prior=cp.helm_survival_prior,
+            )
+
         return HistoricalWreckTarget(
             name=self.vessel_name,
             year=self.year,
@@ -249,12 +423,52 @@ class WreckCaseDossier(BaseModel):
             downstream_evidence=ev,
             is_missing_target=self.is_missing_target,
             description=self.description,
+            negative_surveys=neg_zones,
+            alternative_hypotheses=alt_hyps,
+            primary_hypothesis_weight=self.primary_hypothesis_weight,
+            source_citations=citations,
+            psychology_config=psych_cfg,
         )
 
 
-def load_dossier(path: str | Path) -> WreckCaseDossier:
-    """Load and validate a YAML case dossier from disk."""
+def resolve_dossier_path(path: str | Path) -> Path:
+    """Resolve a dossier file path, per-case folder (`<case_id>/dossier.yaml`), or legacy `<case_id>.yaml` path."""
     p = Path(path)
+    if p.is_dir():
+        cand = p / "dossier.yaml"
+        if cand.exists():
+            return cand
+        yamls = sorted(p.glob("*.yaml"))
+        if yamls:
+            return yamls[0]
+    if p.exists():
+        return p
+    if p.suffix in (".yaml", ".yml"):
+        nested = p.with_suffix("") / "dossier.yaml"
+        if nested.exists():
+            return nested
+    return p
+
+
+def discover_dossiers(directory: str | Path) -> List[Path]:
+    """Discover all canonical YAML dossiers inside `directory` (both `<dir>/*.yaml` and `<dir>/*/dossier.yaml`)."""
+    d = Path(directory)
+    if not d.exists():
+        return []
+    found: Dict[str, Path] = {}
+    for flat in sorted(d.glob("*.yaml")):
+        found[flat.stem] = flat
+    for sub in sorted(d.iterdir()):
+        if sub.is_dir():
+            cand = sub / "dossier.yaml"
+            if cand.exists():
+                found[sub.name] = cand
+    return [found[k] for k in sorted(found.keys())]
+
+
+def load_dossier(path: str | Path) -> WreckCaseDossier:
+    """Load and validate a YAML case dossier from disk (accepting file or per-case folder paths)."""
+    p = resolve_dossier_path(path)
     raw: Dict[str, Any] = yaml.safe_load(p.read_text(encoding="utf-8"))
     return WreckCaseDossier.model_validate(raw)
 

@@ -1,0 +1,55 @@
+case_id: im_alone_1929
+vessel_name: I'm Alone (1923 Rum-Running Schooner)
+year: 1929
+loss_date_iso: '1929-03-22'
+is_missing_target: true
+description: >-
+  205-ton Lunenburg auxiliary two-masted schooner (Captain Jack Randell)
+  chased for two days from Marsh Island, Louisiana and sunk by 3-inch gunfire
+  from USCGC Dexter on March 22, 1929 in deep international Gulf of Mexico
+  waters (~3,400 m depth), triggering landmark US-Canada maritime arbitration;
+  seafloor hull remains undiscovered.
+sources:
+  - US Coast Guard Cutter Dexter & Wolcott pursuit logs / 1935 US-Canada Joint Commission Report
+  - American Journal of International Law, Vol. 23 (1929) & Vol. 29 (1935)
+  - https://en.wikipedia.org/wiki/I%27m_Alone
+source_citations:
+  - citation: Claim of the British Ship I'm Alone v. United States, AJIL 29(2), 326-331 (1935); USCGC Dexter log
+    credibility_tier: 1
+    weight: 1.7
+    notes: Documents two-day southerly gale pursuit (~200-215 miles off Louisiana) and rapid sinking by gunfire in heavy SSE seas on March 22, 1929.
+vessel:
+  length_m: 38.1
+  beam_m: 8.2
+  draft_m: 3.8
+  freeboard_m: 2.1
+  displacement_tonnes: 285.0
+  superstructure_or_rig_height_m: 22.0
+  rig_solidity: 0.17
+  hull_material: wood
+  is_modern: false
+  mast_count: 2
+  rig_type: fore_and_aft
+  cargo_density_class: standard_mixed
+lkp:
+  lat: 25.92
+  lon: -90.75
+  location_description: Central Gulf of Mexico ~215 miles south of Marsh Island, Louisiana
+  anchor_type: sps
+  credibility_tier: 2
+  provenance_type: uscg_cutter_dead_reckoning_fix
+  spatial_std_nmi: 6.5
+  temporal_std_hours: 1.5
+  naive_radius_nmi: 24.0
+  drift_duration_hours: 1.0
+  initial_damage_fraction: 0.75
+environment:
+  u10_wind_m_s: -4.57
+  v10_wind_m_s: 9.98
+  u_ocean_current_m_s: -0.10
+  v_ocean_current_m_s: 0.04
+  wave_height_hs_m: 2.63
+  wave_period_tp_s: 6.61
+  water_depth_m: 3396.2
+  deep_current_u_m_s: -0.06
+  deep_current_v_m_s: 0.03

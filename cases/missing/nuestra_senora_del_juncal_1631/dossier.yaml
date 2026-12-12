@@ -1,0 +1,76 @@
+case_id: nuestra_senora_del_juncal_1631
+vessel_name: Nuestra Senora del Juncal
+year: 1631
+loss_date_iso: '1631-10-31'
+is_missing_target: true
+description: >-
+  600-tonelada Capitana (flagship) of the 1631 New Spain Treasure Fleet that
+  cut away her mainmast and foundered on October 31 - November 1, 1631 roughly
+  eight leagues north of Cayo Arcas (Bay of Campeche) carrying over one million
+  pesos in silver, gold, cochineal, and indigo; unlocated despite joint
+  INAH-Spain geophysical search campaigns.
+sources:
+  - Archivo General de Indias (AGI) Mexico 360 & Contratacion 5117 (39 survivor depositions)
+  - Trejo Rivera, Junco Sanchez & Leon Amores (2024), Memorias de un Naufragio (INAH)
+  - https://en.wikipedia.org/wiki/Nuestra_Se%C3%B1ora_del_Juncal
+source_citations:
+  - citation: AGI Mexico 360 & Contratacion 5117 (1631 Nueva Espana survivor depositions)
+    credibility_tier: 1
+    weight: 1.8
+    notes: Thirty-nine survivors in the launch testified the Capitana cut away her mainmast and sank ~8 leagues north of Bajo de las Arcas.
+  - citation: INAH / ARQUA Proyecto Juncal (Trejo Rivera, Junco Sanchez & Leon Amores, 2024)
+    credibility_tier: 1
+    weight: 1.2
+    notes: Confirms the galleon and her >1,000,000-peso registered manifest remain undiscovered on the Campeche Bank margin.
+vessel:
+  length_m: 36.5
+  beam_m: 10.6
+  draft_m: 4.8
+  freeboard_m: 3.4
+  displacement_tonnes: 650.0
+  superstructure_or_rig_height_m: 26.5
+  rig_solidity: 0.26
+  hull_material: wood
+  is_modern: false
+  mast_count: 3
+  rig_type: square
+  cargo_density_class: dense_bullion_ore
+lkp:
+  lat: 20.66
+  lon: -91.97
+  location_description: Outer Campeche Bank roughly 8 Spanish leagues north of Cayo Arcas
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: survivor_deposition_bearing_range
+  spatial_std_nmi: 8.5
+  temporal_std_hours: 4.0
+  naive_radius_nmi: 32.0
+  drift_duration_hours: 14.0
+  initial_damage_fraction: 0.45
+environment:
+  u10_wind_m_s: -8.5
+  v10_wind_m_s: -24.0
+  u_ocean_current_m_s: -0.18
+  v_ocean_current_m_s: -0.08
+  wave_height_hs_m: 7.8
+  wave_period_tp_s: 10.6
+  water_depth_m: 43.2
+  deep_current_u_m_s: -0.06
+  deep_current_v_m_s: -0.03
+  archival_storm:
+    storm_name: October_1631_Campeche_Norte_Cyclone
+    year: 1631
+    eye_lat: 20.40
+    eye_lon: -91.40
+    v_max_m_s: 42.0
+    p_central_hpa: 968.0
+    r_max_km: 55.0
+    u_trans_m_s: -3.5
+    v_trans_m_s: -2.5
+downstream_evidence:
+  description: >-
+    Launch carrying 39 survivors driven south-southwest onto Cayo Arcas / Campeche coast after sinking
+  lat: 20.21
+  lon: -91.97
+  hours_after_sink: 16.0
+  uncertainty_m: 9500.0

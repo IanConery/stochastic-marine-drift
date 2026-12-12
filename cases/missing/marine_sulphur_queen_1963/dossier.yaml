@@ -10,6 +10,31 @@ description: >-
 sources:
   - USCG Marine Board of Investigation Report (1964), SS Marine Sulphur Queen
   - NOAA AOML Florida Straits climatology & ETOPO 2022 30s bathymetry
+source_citations:
+  - citation: USCG Marine Board of Investigation Report (1964), SS Marine Sulphur Queen
+    credibility_tier: 1
+    weight: 1.0
+    notes: Primary casualty timeline, molten-sulphur tank geometry, and Feb 20 debris recovery log.
+  - citation: RCA Radiomarine Feb 4, 1963 01:25 EST last personal message & missed noon check-in
+    credibility_tier: 2
+    weight: 0.8
+    notes: Constrains eastbound progress along western Florida Straits corridor.
+primary_hypothesis_weight: 0.70
+alternative_hypotheses:
+  - hypothesis_id: southern_straits_axis
+    label: Outer Straits Gulf Stream Axis Track
+    weight: 0.30
+    lkp_lat: 24.38
+    lkp_lon: -83.05
+    drift_duration_hours: 12.0
+    spatial_std_nmi: 8.5
+    source_citation: USCG 1964 MBI alternate offshore course south of Rebecca Shoal
+negative_surveys:
+  - survey_name: USCG / US Navy Shallow Tortugas Bank Acoustic Sweep
+    year: 1963
+    detection_probability: 0.75
+    bbox_lon_lat: [-82.98, 24.56, -82.78, 24.72]
+    notes: Shallow Tortugas shelf acoustic search found no 524-ft steel hull target.
 vessel:
   length_m: 159.7
   beam_m: 20.7

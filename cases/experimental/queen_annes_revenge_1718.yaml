@@ -1,0 +1,66 @@
+case_id: queen_annes_revenge_1718
+vessel_name: Queen Anne's Revenge (Ex-La Concorde)
+year: 1718
+loss_date_iso: '1718-06-10'
+is_missing_target: false
+description: >-
+  Edward Teach ('Blackbeard') ran his 40-gun flagship Queen Anne's Revenge aground on the outer
+  sandbar of Beaufort (Topsail) Inlet, North Carolina on June 10, 1718 following the Charleston
+  blockade. Trial depositions of boatswain Ignatius Pell and Adventure master David Herriot record
+  that Teach grounded the deep-draft frigate deliberately on the shallow inlet bar to break up his
+  300-man pirate company and slip away with select hands and plunder. Confirmed archaeologically in
+  November 1996 (Site 31CR314) in ~8.5 m depth on the Beaufort Inlet bar.
+sources:
+  - 1718 Charleston Vice-Admiralty Trial Depositions (Ignatius Pell & David Herriot)
+  - North Carolina Dept. of Natural and Cultural Resources QAR Archaeological Project (Site 31CR314)
+source_citations:
+  - citation: Vice-Admiralty Court Trial of Stede Bonnet & Crew, Charleston, SC (Oct-Nov 1718)
+    credibility_tier: 1
+    weight: 1.5
+    notes: Eyewitness depositions describing intentional grounding on Topsail/Beaufort Inlet bar.
+  - citation: NC Office of State Archaeology QAR Shipwreck Project (31CR314, 1996-present)
+    credibility_tier: 1
+    weight: 2.0
+    notes: Confirmed resting site on Beaufort Inlet outer bar at 34.6939 N, 76.6694 W.
+vessel:
+  length_m: 31.4
+  beam_m: 8.2
+  draft_m: 4.1
+  freeboard_m: 2.8
+  displacement_tonnes: 300.0
+  superstructure_or_rig_height_m: 24.5
+  rig_solidity: 0.25
+  hull_material: wood
+  is_modern: false
+  mast_count: 3
+  rig_type: square
+lkp:
+  lat: 34.6450
+  lon: -76.6750
+  location_description: Seaward approach off Topsail (Beaufort) Inlet, NC (~3 nmi S of bar)
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: coastal_pilotage_approach
+  spatial_std_nmi: 3.2
+  temporal_std_hours: 2.0
+  naive_radius_nmi: 15.0
+  drift_duration_hours: 5.0
+  initial_damage_fraction: 0.10
+environment:
+  u10_wind_m_s: 1.5
+  v10_wind_m_s: 6.8
+  u_ocean_current_m_s: 0.14
+  v_ocean_current_m_s: 0.06
+  wave_height_hs_m: 1.4
+  wave_period_tp_s: 5.8
+  water_depth_m: 14.0
+ground_truth:
+  lat: 34.6939
+  lon: -76.6694
+crew_psychology:
+  mode: compare
+  flag: pirate_privateer
+  service_type: privateer_smuggler
+  persona_preset: blackbeard_1718
+  captain_name: Edward Teach ('Blackbeard')
+  helm_survival_prior: 0.85

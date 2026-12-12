@@ -29,12 +29,18 @@ ENV_FILES = (
     Path("data/raw/environmental/caribbean_currents_monthly.nc"),
     Path("data/raw/environmental/caribbean_hycom_3d_currents.nc"),
     Path("data/raw/environmental/caribbean_coastline_10m.geojson"),
+    Path("data/raw/environmental/coastal_crm_3s_tiles.npz"),
+    Path("data/raw/environmental/caribbean_reef_crests.geojson"),
+    Path("data/raw/environmental/icoads_caribbean_1800_1939.npz"),
 )
 EXTERNAL_FILES = (
     Path("data/raw/external/noaa_awois_caribbean.json"),
     Path("data/raw/external/noaa_enc_wrecks_caribbean.json"),
     Path("data/raw/external/wikidata_caribbean_shipwrecks.json"),
     Path("data/raw/external/osm_wrecks_caribbean.json"),
+    Path("data/raw/external/agi_colonial_shipwrecks.json"),
+    Path("data/raw/external/uboat_boem_paired_wrecks.json"),
+    Path("data/raw/external/boem_deepwater_rov_wrecks.json"),
 )
 GDP_RAW_FILE = Path("data/raw/environmental/noaa_gdp_caribbean_drifters.csv")
 WIKI_CLEANED_FILE = Path("data/processed/cleaned_shipwrecks.jsonl")
@@ -51,11 +57,32 @@ def build_pipeline_commands(
     """Assemble ordered pipeline steps based on cached local files and CLI options."""
     commands: List[tuple[str, List[str]]] = []
 
-    # 1. NOAA ETOPO1 + IBTrACS
+    # 1. NOAA ETOPO1 + IBTrACS + 3-arc-second CRM coastal tiles
     env_cmd = [python_exe, "scripts/fetch_environmental_data.py"]
     if force:
         env_cmd.append("--force")
-    commands.append(("Fetch & verify NOAA ETOPO1, IBTrACS, and AOML surface currents", env_cmd))
+    commands.append(("Fetch & verify NOAA ETOPO, IBTrACS, and AOML surface currents", env_cmd))
+
+    crm_path = root / "data/raw/environmental/coastal_crm_3s_tiles.npz"
+    if force or not crm_path.exists():
+        commands.append((
+            "Fetch ~10 m NOAA CUDEM and ~90 m NOAA CRM coastal reef/shelf tiles",
+            [python_exe, "scripts/fetch_coastal_crm.py"],
+        ))
+
+    reef_path = root / "data/raw/environmental/caribbean_reef_crests.geojson"
+    if force or not reef_path.exists():
+        commands.append((
+            "Fetch public NOAA ENC S-57 and Natural Earth 10m coral reef-crest polygons",
+            [python_exe, "scripts/fetch_reef_crests.py"],
+        ))
+
+    icoads_path = root / "data/raw/environmental/icoads_caribbean_1800_1939.npz"
+    if force or not icoads_path.exists():
+        commands.append((
+            "Fetch 1800-1939 NOAA ICOADS shipboard weather logs & warm ERA5-Wave swell caches",
+            [python_exe, "scripts/fetch_icoads_and_waves.py"],
+        ))
 
     # 2. External public shipwreck registries
     has_wiki = (root / WIKI_CLEANED_FILE).exists()

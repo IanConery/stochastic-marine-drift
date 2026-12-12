@@ -53,6 +53,7 @@ from src.modules.multi_source import (
     in_caribbean_box,
     merge_multi_source_wrecks,
     normalize_vessel_name,
+    parse_boem_rov_records,
     parse_noaa_awois_records,
     parse_noaa_enc_records,
     parse_osm_records,
@@ -133,17 +134,22 @@ def run_multi_source_pipeline(
     wd_bf_path = external_dir / "wikidata_wiki_backfill.json"
     wd_bf_raw = json.loads(wd_bf_path.read_text(encoding="utf-8")) if wd_bf_path.exists() else []
     osm_raw = json.loads((external_dir / "osm_wrecks_caribbean.json").read_text(encoding="utf-8"))
+    boem_path = external_dir / "boem_deepwater_rov_wrecks.json"
+    boem_raw = json.loads(boem_path.read_text(encoding="utf-8")) if boem_path.exists() else []
 
     awois_recs, awois_stats = parse_noaa_awois_records(awois_raw)
     enc_recs, enc_stats = parse_noaa_enc_records(enc_raw, dedup_radius_m=200.0)
     wd_recs, wd_stats = parse_wikidata_records(wd_raw)
     wd_backfill = parse_wikidata_backfill(wd_bf_raw)
     osm_recs, osm_stats = parse_osm_records(osm_raw)
+    boem_recs, boem_stats = parse_boem_rov_records(boem_raw)
 
     print(f"  Parsed NOAA AWOIS   : {awois_stats['kept']:,} wrecks (from {awois_stats['raw_total']:,}; dropped {awois_stats['dropped_non_ship']:,} non-ship, {awois_stats['dropped_disproved']} disproved)")
     print(f"  Parsed NOAA ENC     : {enc_stats['kept']:,} unique wrecks (from {enc_stats['raw_total']:,} raw across 4 chart scales)")
     print(f"  Parsed Wikidata     : {wd_stats['kept']:,} shipwrecks (from {wd_stats['raw_unique_qids']} QIDs; backfill table: {len(wd_backfill)})")
     print(f"  Parsed OSM Overpass : {osm_stats['kept']:,} shipwrecks (from {osm_stats['raw_total']:,}; dropped {osm_stats['dropped_non_ship']} non-ship)")
+    if boem_recs:
+        print(f"  Parsed BOEM ROV     : {boem_stats['kept']:,} deep-water archaeological shipwrecks")
 
     # 3. Polish Wikipedia cohort + verified coordinate backfill (optional if local Wikipedia corpus exists)
     if wiki_jsonl.exists():
@@ -308,7 +314,7 @@ def run_multi_source_pipeline(
             "macro_archetype": rec.get("macro_archetype"),
         })
 
-    all_candidates = wiki_spatial_candidates + wd_recs + osm_recs + awois_recs + enc_recs
+    all_candidates = wiki_spatial_candidates + boem_recs + wd_recs + osm_recs + awois_recs + enc_recs
     print(f"  Pre-filter 5-source geocoded candidates: {len(all_candidates):,}")
 
     # Batch bathymetry check on all candidates to remove deep inland river/monument records (>10m elev & >5km from sea)

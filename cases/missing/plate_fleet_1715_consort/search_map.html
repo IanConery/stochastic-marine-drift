@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SMD Case Dossier — 1715 Fleet Unfound Consort (Nieves/El Ciervo) (1715)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b1622; color: #e6edf3; }
+  #app { display: flex; height: 100%; width: 100%; }
+  #sidebar {
+    width: 365px; min-width: 320px; max-width: 420px; height: 100%; overflow-y: auto;
+    background: #101d2c; border-right: 1px solid #24374d; padding: 14px 16px; z-index: 900;
+  }
+  #map { flex: 1; height: 100%; background: #0a1929; }
+  h1 { font-size: 16px; margin: 0 0 8px 0; color: #8ad8ff; letter-spacing: 0.2px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.7px; color: #7fa2c4; margin: 14px 0 6px 0; border-bottom: 1px solid #22354a; padding-bottom: 4px; }
+  .controls { display: flex; gap: 6px; margin-bottom: 10px; }
+  select, button {
+    background: #172a3f; color: #e6edf3; border: 1px solid #2f4b68; border-radius: 5px;
+    padding: 6px 8px; font-size: 13px; cursor: pointer;
+  }
+  select { flex: 1; }
+  button:hover { background: #1f3955; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; margin-right: 4px; }
+  .badge-missing { background: #5a2c10; color: #ffb36b; }
+  .badge-bench { background: #12442c; color: #6ee7a8; }
+  .badge-check { background: #1a3b5c; color: #8ad8ff; }
+  .desc { font-size: 12.5px; line-height: 1.45; color: #c4d4e3; margin: 8px 0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
+  .card { background: #142436; border: 1px solid #22374f; border-radius: 6px; padding: 7px 9px; }
+  .card .k { font-size: 10.5px; color: #87a5c2; text-transform: uppercase; }
+  .card .v { font-size: 14px; font-weight: 600; color: #f0f6fc; margin-top: 2px; }
+  .kv { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .kv td { padding: 3px 0; border-bottom: 1px solid #1a2d42; vertical-align: top; }
+  .kv td:first-child { color: #8aa8c5; width: 44%; }
+  .kv td:last-child { color: #e2ecf5; text-align: right; word-break: break-word; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11.5px; margin-top: 8px; }
+  .leg-item { display: flex; align-items: center; gap: 5px; }
+  .swatch { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .copy-msg { font-size: 11px; color: #6ee7a8; margin-left: 6px; }
+  @media (max-width: 820px) {
+    #app { flex-direction: column; }
+    #sidebar { width: 100%; max-width: none; height: 42%; border-right: none; border-bottom: 1px solid #24374d; }
+    #map { height: 58%; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <h1>SMD Case Dossier — 1715 Fleet Unfound Consort (Nieves/El Ciervo) (1715)</h1>
+    <div class="controls">
+      <select id="caseSelect" aria-label="Select shipwreck case"></select>
+      <button id="fitBtn" title="Zoom map to active case">Fit</button>
+    </div>
+    <div id="caseMeta"></div>
+  </aside>
+  <main id="map"></main>
+</div>
+<script>
+const CASES = {"plate_fleet_1715_consort":{"case_key":"plate_fleet_1715_consort","name":"1715 Fleet Unfound Consort (Nieves/El Ciervo)","year":1715,"loss_date_iso":"1715-07-31","is_missing_target":true,"description":"Unverified primary ballast mound of a 1715 Spanish Plate Fleet consort driven onto the Vero Beach to Sebastian Inlet outer reef system during the July 31, 1715 hurricane.","vessel":{"class_name":"plate_fleet_1715_consort","length_m":38.0,"beam_m":11.2,"draft_m":4.8,"freeboard_m":3.6,"displacement_tonnes":650.0,"above_water_area_m2":413.4,"below_water_area_m2":142.3,"windage_ratio":1.705,"leeway_slope":0.0426},"lkp":{"lat":27.81,"lon":-80.16,"prior_std_m":6502.7,"prior_lat_std_m":4796.7,"prior_lon_std_m":8815.5,"east_bias_m":0.0,"north_bias_m":0.0,"naive_radius_m":40744.0,"credibility_tier":2,"provenance":"spanish_fleet_survivor_accounts","drift_hours":6.0},"downstream_evidence":{"lat":27.85,"lon":-80.44,"hours_after_sink":2.5,"uncertainty_m":4500.0,"description":"Wreckage and survivor landings documented along barrier beach near Sebastian Inlet (August 1715)"},"ground_truth":null,"map_centroid":{"lat":27.86661,"lon":-80.42248,"predicted_depth_m":16.4},"metrics":{"sar_pct":92.9,"naive_area_km2":5215.3,"area_95_km2":370.4,"area_80_km2":211.6,"area_50_km2":104.5,"terminal_pct":100.0,"grounded_n":40,"foundered_n":100,"floating_n":0,"storm_source":"archival_reconstructed:July_1715_Plate_Fleet_Hurricane","bathymetry_source":"noaa_crm_3s+noaa_etopo2022_30s","current_source":"noaa_aoml_gdp_m07","inverse_check":"paired_wreck_inverse","has_bwd_overlap":true,"negative_surveys_applied":1},"contours":{"95":{"geometry":{"type":"MultiPolygon","coordinates":[[[[-80.414852,27.729659],[-80.411867,27.726449],[-80.401253,27.720613],[-80.398306,27.729659],[-80.401253,27.732827],[-80.411867,27.73547],[-80.414852,27.729659]]],[[[-80.374559,27.741071],[-80.36941,27.729659],[-80.358796,27.735902],[-80.352751,27.741071],[-80.348182,27.745452],[-80.342256,27.752483],[-80.337568,27.75977],[-80.335032,27.763896],[-80.329326,27.775308],[-80.326953,27.780888],[-80.324006,27.78672],[-80.318699,27.798133],[-80.316339,27.80429],[-80.313927,27.809545],[-80.310368,27.820957],[-80.308703,27.83237],[-80.308502,27.843782],[-80.309461,27.855194],[-80.311439,27.866607],[-80.314446,27.878019],[-80.316339,27.88348],[-80.317773,27.889431],[-80.321251,27.900844],[-80.326089,27.912256],[-80.326953,27.913962],[-80.330755,27.923668],[-80.33734,27.935081],[-80.337568,27.935426],[-80.344149,27.946493],[-80.348182,27.951691],[-80.353086,27.957905],[-80.358796,27.964122],[-80.364296,27.969318],[-80.36941,27.974006],[-80.378922,27.98073],[-80.380025,27.981583],[-80.390639,27.988531],[-80.398831,27.992142],[-80.401253,27.993507],[-80.411867,27.998174],[-80.422481,28.001214],[-80.433096,28.003137],[-80.437474,28.003555],[-80.44371,28.004471],[-80.454324,28.004632],[-80.463026,28.003555],[-80.464938,28.003379],[-80.475552,28.001195],[-80.486167,27.997273],[-80.494952,27.992142],[-80.496781,27.991113],[-80.499893,27.98073],[-80.496781,27.977384],[-80.492514,27.969318],[-80.493541,27.957905],[-80.486167,27.949977],[-80.48402,27.946493],[-80.475552,27.937389],[-80.473999,27.935081],[-80.464938,27.925339],[-80.463725,27.923668],[-80.454324,27.91356],[-80.453313,27.912256],[-80.45337,27.900844],[-80.453407,27.889431],[-80.453428,27.878019],[-80.454324,27.876944],[-80.455487,27.878019],[-80.455498,27.889431],[-80.464938,27.899581],[-80.466376,27.900844],[-80.475552,27.91071],[-80.477407,27.912256],[-80.486167,27.921674],[-80.488732,27.923668],[-80.496781,27.932323],[-80.500663,27.935081],[-80.501296,27.946493],[-80.507395,27.953051],[-80.51539,27.957905],[-80.517731,27.969318],[-80.518009,27.969617],[-80.5188,27.969318],[-80.525365,27.957905],[-80.522082,27.946493],[-80.518009,27.942114],[-80.514127,27.935081],[-80.514508,27.923668],[-80.507395,27.916021],[-80.504992,27.912256],[-80.505071,27.900844],[-80.496781,27.891931],[-80.495018,27.889431],[-80.495007,27.878019],[-80.486167,27.868514],[-80.484737,27.866607],[-80.484683,27.855194],[-80.475552,27.845377],[-80.474284,27.843782],[-80.47418,27.83237],[-80.464938,27.822433],[-80.463666,27.820957],[-80.454324,27.810912],[-80.453061,27.809545],[-80.452825,27.798133],[-80.44371,27.788332],[-80.442049,27.78672],[-80.44158,27.775308],[-80.433096,27.766185],[-80.424267,27.763896],[-80.422481,27.757015],[-80.420696,27.763896],[-80.4185,27.775308],[-80.417068,27.78672],[-80.411867,27.788085],[-80.406535,27.78672],[-80.405181,27.775308],[-80.401253,27.771085],[-80.391794,27.763896],[-80.390639,27.762653],[-80.381316,27.763896],[-80.380025,27.764581],[-80.37992,27.763896],[-80.377816,27.752483],[-80.374559,27.741071]],[[-80.433096,27.819727],[-80.434201,27.820957],[-80.434098,27.83237],[-80.44371,27.842705],[-80.444777,27.843782],[-80.44473,27.855194],[-80.44371,27.856151],[-80.442875,27.855194],[-80.433096,27.84468],[-80.432259,27.843782],[-80.432212,27.83237],[-80.432132,27.820957],[-80.433096,27.819727]],[[-80.422481,27.792541],[-80.423833,27.798133],[-80.423626,27.809545],[-80.422481,27.810582],[-80.42139,27.809545],[-80.421212,27.798133],[-80.422481,27.792541]]]]},"area_km2":370.37},"80":{"geometry":{"type":"Polygon","coordinates":[[[-80.43512,27.775308],[-80.433096,27.773131],[-80.430114,27.775308],[-80.427345,27.78672],[-80.427931,27.798133],[-80.427097,27.809545],[-80.422481,27.813726],[-80.418079,27.809545],[-80.417362,27.798133],[-80.411867,27.792225],[-80.401253,27.790623],[-80.390639,27.791452],[-80.380025,27.792936],[-80.370078,27.78672],[-80.36941,27.784201],[-80.367608,27.78672],[-80.361207,27.798133],[-80.358796,27.803682],[-80.356135,27.809545],[-80.351689,27.820957],[-80.348182,27.83237],[-80.348182,27.83237],[-80.345595,27.843782],[-80.344524,27.855194],[-80.344724,27.866607],[-80.345983,27.878019],[-80.348182,27.888932],[-80.348265,27.889431],[-80.351142,27.900844],[-80.355327,27.912256],[-80.358796,27.918997],[-80.361111,27.923668],[-80.368827,27.935081],[-80.36941,27.9358],[-80.37926,27.946493],[-80.380025,27.947224],[-80.390639,27.955621],[-80.394608,27.957905],[-80.401253,27.961863],[-80.411867,27.966167],[-80.422481,27.968772],[-80.427611,27.969318],[-80.433096,27.970029],[-80.44371,27.969634],[-80.445315,27.969318],[-80.454324,27.96758],[-80.464938,27.963583],[-80.474393,27.957905],[-80.475552,27.957093],[-80.477508,27.946493],[-80.475552,27.944391],[-80.469286,27.935081],[-80.464938,27.930406],[-80.460046,27.923668],[-80.454324,27.917516],[-80.450247,27.912256],[-80.450478,27.900844],[-80.450624,27.889431],[-80.45071,27.878019],[-80.454324,27.873683],[-80.459015,27.878019],[-80.459061,27.889431],[-80.464938,27.895751],[-80.470739,27.900844],[-80.475552,27.906019],[-80.483033,27.912256],[-80.486167,27.915625],[-80.496513,27.923668],[-80.496781,27.923956],[-80.497783,27.923668],[-80.497701,27.912256],[-80.49802,27.900844],[-80.496781,27.899511],[-80.489672,27.889431],[-80.489627,27.878019],[-80.486167,27.874299],[-80.480399,27.866607],[-80.480182,27.855194],[-80.475552,27.850217],[-80.470436,27.843782],[-80.470016,27.83237],[-80.464938,27.82691],[-80.459809,27.820957],[-80.454324,27.81506],[-80.449229,27.809545],[-80.448279,27.798133],[-80.44371,27.79322],[-80.437009,27.78672],[-80.43512,27.775308]],[[-80.433096,27.815994],[-80.437555,27.820957],[-80.437137,27.83237],[-80.44371,27.839437],[-80.448012,27.843782],[-80.447825,27.855194],[-80.44371,27.859052],[-80.440342,27.855194],[-80.433096,27.847403],[-80.429722,27.843782],[-80.429531,27.83237],[-80.429207,27.820957],[-80.433096,27.815994]]]},"area_km2":211.64},"50":{"geometry":{"type":"Polygon","coordinates":[[[-80.443755,27.809545],[-80.44371,27.809236],[-80.433096,27.802248],[-80.432057,27.809545],[-80.433096,27.810661],[-80.442347,27.820957],[-80.441479,27.83237],[-80.44371,27.834768],[-80.452636,27.843782],[-80.452247,27.855194],[-80.44371,27.863197],[-80.436724,27.855194],[-80.433096,27.851294],[-80.426098,27.843782],[-80.4257,27.83237],[-80.425029,27.820957],[-80.422481,27.818218],[-80.413349,27.809545],[-80.411867,27.798178],[-80.401253,27.801917],[-80.392523,27.809545],[-80.390639,27.811913],[-80.385609,27.820957],[-80.381347,27.83237],[-80.380025,27.837322],[-80.378316,27.843782],[-80.375992,27.855194],[-80.374325,27.866607],[-80.373604,27.878019],[-80.374258,27.889431],[-80.376708,27.900844],[-80.380025,27.909051],[-80.381515,27.912256],[-80.389595,27.923668],[-80.390639,27.924789],[-80.401253,27.933271],[-80.404884,27.935081],[-80.411867,27.938163],[-80.422481,27.940128],[-80.433096,27.939408],[-80.44371,27.935832],[-80.44504,27.935081],[-80.454324,27.927927],[-80.454789,27.923668],[-80.454324,27.923169],[-80.445867,27.912256],[-80.446345,27.900844],[-80.446648,27.889431],[-80.446826,27.878019],[-80.454324,27.869024],[-80.464056,27.878019],[-80.464151,27.889431],[-80.464938,27.890278],[-80.469658,27.889431],[-80.470027,27.878019],[-80.469413,27.866607],[-80.46777,27.855194],[-80.464938,27.843782],[-80.464938,27.843782],[-80.460513,27.83237],[-80.454324,27.821227],[-80.454142,27.820957],[-80.443755,27.809545]]]},"area_km2":104.5}},"negative_surveys":[{"survey_name":"Nearshore Surf-Zone Magnetometer Salvage Corridor","year":1965,"detection_probability":0.7,"notes":"Heavily worked inner surf zone containing secondary scatter without primary 650-t hull mound.","geometry":{"type":"Polygon","coordinates":[[[-80.43,27.73],[-80.38,27.73],[-80.38,27.79],[-80.43,27.79],[-80.43,27.73]]]}}],"hypotheses":[],"source_citations":[{"citation":"Archivo General de Indias (AGI) Contratacion 1715 Flota survivor depositions","credibility_tier":2,"weight":1.0,"notes":"Places straggling northern flank consort off Sebastian-Vero reef system."},{"citation":"Florida Division of Historical Resources 1715 Fleet survey records","credibility_tier":1,"weight":1.0,"notes":"Documents worked nearshore scatter corridors vs. unlocated outer reef ballast mound."}],"forward_particles":[{"lat":27.99063,"lon":-80.3488,"state":"foundered"},{"lat":27.74926,"lon":-80.37967,"state":"grounded_on_reef"},{"lat":27.95107,"lon":-80.46796,"state":"foundered"},{"lat":28.03568,"lon":-80.44007,"state":"foundered"},{"lat":27.96132,"lon":-80.38509,"state":"foundered"},{"lat":27.96794,"lon":-80.47016,"state":"foundered"},{"lat":27.91219,"lon":-80.41234,"state":"foundered"},{"lat":27.9858,"lon":-80.49877,"state":"foundered"},{"lat":27.85922,"lon":-80.42244,"state":"foundered"},{"lat":27.9697,"lon":-80.43516,"state":"foundered"},{"lat":28.0149,"lon":-80.32141,"state":"foundered"},{"lat":27.95052,"lon":-80.38978,"state":"foundered"},{"lat":27.94091,"lon":-80.30737,"state":"foundered"},{"lat":27.82837,"lon":-80.42539,"state":"grounded_on_reef"},{"lat":28.10581,"lon":-80.47565,"state":"foundered"},{"lat":27.83438,"lon":-80.42766,"state":"grounded_on_reef"},{"lat":28.00249,"lon":-80.30165,"state":"foundered"},{"lat":28.01815,"lon":-80.35685,"state":"foundered"},{"lat":27.88206,"lon":-80.45127,"state":"grounded_on_reef"},{"lat":27.93612,"lon":-80.44353,"state":"foundered"},{"lat":27.92193,"lon":-80.33812,"state":"foundered"},{"lat":27.87206,"lon":-80.4486,"state":"grounded_on_reef"},{"lat":27.98533,"lon":-80.33275,"state":"foundered"},{"lat":27.9226,"lon":-80.39981,"state":"foundered"},{"lat":27.77752,"lon":-80.40042,"state":"grounded_on_reef"},{"lat":28.02835,"lon":-80.43771,"state":"foundered"},{"lat":27.86865,"lon":-80.44787,"state":"grounded_on_reef"},{"lat":28.09297,"lon":-80.27551,"state":"foundered"},{"lat":27.81934,"lon":-80.42197,"state":"grounded_on_reef"},{"lat":27.92804,"lon":-80.45478,"state":"foundered"},{"lat":27.82656,"lon":-80.4249,"state":"grounded_on_reef"},{"lat":27.97982,"lon":-80.34408,"state":"foundered"},{"lat":27.89886,"lon":-80.45165,"state":"grounded_on_reef"},{"lat":28.06975,"lon":-80.36779,"state":"foundered"},{"lat":28.00182,"lon":-80.40969,"state":"foundered"},{"lat":27.98047,"lon":-80.34309,"state":"foundered"},{"lat":27.88488,"lon":-80.45134,"state":"grounded_on_reef"},{"lat":28.01503,"lon":-80.35653,"state":"foundered"},{"lat":27.80352,"lon":-80.41567,"state":"grounded_on_reef"},{"lat":28.18451,"lon":-80.32656,"state":"foundered"},{"lat":27.78826,"lon":-80.40398,"state":"grounded_on_reef"},{"lat":27.90495,"lon":-80.45179,"state":"grounded_on_reef"},{"lat":28.05608,"lon":-80.34782,"state":"foundered"},{"lat":28.02461,"lon":-80.38967,"state":"foundered"},{"lat":28.04316,"lon":-80.44754,"state":"foundered"},{"lat":28.06083,"lon":-80.44554,"state":"foundered"},{"lat":28.01917,"lon":-80.26454,"state":"foundered"},{"lat":27.80197,"lon":-80.41268,"state":"grounded_on_reef"},{"lat":27.88975,"lon":-80.45145,"state":"grounded_on_reef"},{"lat":28.03028,"lon":-80.36311,"state":"foundered"},{"lat":27.96352,"lon":-80.38216,"state":"foundered"},{"lat":27.97509,"lon":-80.45795,"state":"foundered"},{"lat":27.78363,"lon":-80.40268,"state":"grounded_on_reef"},{"lat":27.92936,"lon":-80.30739,"state":"foundered"},{"lat":27.95103,"lon":-80.30209,"state":"foundered"},{"lat":27.9844,"lon":-80.3477,"state":"foundered"},{"lat":27.94204,"lon":-80.3203,"state":"foundered"},{"lat":28.01974,"lon":-80.42055,"state":"foundered"},{"lat":27.95647,"lon":-80.48651,"state":"grounded_on_reef"},{"lat":28.01067,"lon":-80.41358,"state":"foundered"},{"lat":27.80794,"lon":-80.41551,"state":"grounded_on_reef"},{"lat":28.00209,"lon":-80.1298,"state":"foundered"},{"lat":27.83682,"lon":-80.38237,"state":"foundered"},{"lat":27.75844,"lon":-80.38699,"state":"grounded_on_reef"},{"lat":27.79964,"lon":-80.41087,"state":"grounded_on_reef"},{"lat":27.95162,"lon":-80.48294,"state":"grounded_on_reef"},{"lat":27.86906,"lon":-80.42358,"state":"foundered"},{"lat":27.97802,"lon":-80.48021,"state":"foundered"},{"lat":28.11267,"lon":-80.26321,"state":"foundered"},{"lat":27.87173,"lon":-80.40896,"state":"foundered"},{"lat":28.17825,"lon":-80.12668,"state":"foundered"},{"lat":27.83365,"lon":-80.42857,"state":"grounded_on_reef"},{"lat":27.92745,"lon":-80.43922,"state":"foundered"},{"lat":27.84439,"lon":-80.42952,"state":"grounded_on_reef"},{"lat":27.86487,"lon":-80.4349,"state":"foundered"},{"lat":27.92902,"lon":-80.24311,"state":"foundered"},{"lat":27.93147,"lon":-80.38019,"state":"foundered"},{"lat":28.0095,"lon":-80.1758,"state":"foundered"},{"lat":27.86328,"lon":-80.36033,"state":"foundered"},{"lat":27.99938,"lon":-80.36674,"state":"foundered"},{"lat":28.11715,"lon":-80.20905,"state":"foundered"},{"lat":27.92501,"lon":-80.40595,"state":"foundered"},{"lat":27.98443,"lon":-80.29316,"state":"foundered"},{"lat":27.99225,"lon":-80.14256,"state":"foundered"},{"lat":27.82506,"lon":-80.42705,"state":"grounded_on_reef"},{"lat":27.81527,"lon":-80.41899,"state":"grounded_on_reef"},{"lat":27.91984,"lon":-80.45956,"state":"grounded_on_reef"},{"lat":27.81635,"lon":-80.41966,"state":"grounded_on_reef"},{"lat":27.79416,"lon":-80.13378,"state":"foundered"},{"lat":27.87231,"lon":-80.45002,"state":"grounded_on_reef"},{"lat":27.95143,"lon":-80.4828,"state":"grounded_on_reef"},{"lat":27.86415,"lon":-80.3861,"state":"foundered"},{"lat":28.04848,"lon":-80.46932,"state":"foundered"},{"lat":28.00883,"lon":-80.45965,"state":"foundered"},{"lat":28.00317,"lon":-80.38454,"state":"foundered"},{"lat":28.01444,"lon":-80.3418,"state":"foundered"},{"lat":27.90811,"lon":-80.43685,"state":"foundered"},{"lat":27.96471,"lon":-80.39917,"state":"foundered"},{"lat":27.77576,"lon":-80.40076,"state":"grounded_on_reef"},{"lat":27.9165,"lon":-80.34779,"state":"foundered"},{"lat":28.01934,"lon":-80.4832,"state":"foundered"},{"lat":27.96333,"lon":-80.45818,"state":"foundered"},{"lat":28.02312,"lon":-80.3163,"state":"foundered"},{"lat":27.93379,"lon":-80.31793,"state":"foundered"},{"lat":28.00955,"lon":-80.44588,"state":"foundered"},{"lat":27.7089,"lon":-80.36599,"state":"grounded_on_reef"},{"lat":27.92782,"lon":-80.34333,"state":"foundered"},{"lat":28.06663,"lon":-80.43477,"state":"foundered"},{"lat":27.76158,"lon":-80.38916,"state":"grounded_on_reef"},{"lat":28.12738,"lon":-80.33996,"state":"foundered"},{"lat":27.883,"lon":-80.45129,"state":"grounded_on_reef"},{"lat":27.97366,"lon":-80.39441,"state":"foundered"},{"lat":27.99287,"lon":-80.49417,"state":"foundered"},{"lat":28.041,"lon":-80.43715,"state":"foundered"},{"lat":27.95828,"lon":-80.29211,"state":"foundered"},{"lat":27.93979,"lon":-80.39638,"state":"foundered"},{"lat":27.96346,"lon":-80.42186,"state":"foundered"},{"lat":28.04177,"lon":-80.30884,"state":"foundered"},{"lat":27.71562,"lon":-80.36915,"state":"grounded_on_reef"},{"lat":27.95603,"lon":-80.44879,"state":"foundered"},{"lat":27.93295,"lon":-80.43268,"state":"foundered"},{"lat":27.95454,"lon":-80.34369,"state":"foundered"},{"lat":28.0448,"lon":-80.32693,"state":"foundered"},{"lat":27.94549,"lon":-80.37169,"state":"foundered"},{"lat":27.90813,"lon":-80.45186,"state":"grounded_on_reef"},{"lat":28.01199,"lon":-80.35296,"state":"foundered"},{"lat":27.90761,"lon":-80.37821,"state":"foundered"},{"lat":27.79665,"lon":-80.40871,"state":"grounded_on_reef"},{"lat":27.98291,"lon":-80.22983,"state":"foundered"},{"lat":27.78537,"lon":-80.42959,"state":"grounded_on_reef"},{"lat":27.93518,"lon":-80.43345,"state":"foundered"},{"lat":27.92039,"lon":-80.40784,"state":"foundered"},{"lat":27.97892,"lon":-80.32665,"state":"foundered"},{"lat":27.82438,"lon":-80.42574,"state":"grounded_on_reef"},{"lat":28.11594,"lon":-80.30324,"state":"foundered"},{"lat":28.05642,"lon":-80.38323,"state":"foundered"},{"lat":27.96066,"lon":-80.39234,"state":"foundered"},{"lat":27.89421,"lon":-80.31028,"state":"foundered"},{"lat":27.79605,"lon":-80.4078,"state":"grounded_on_reef"},{"lat":27.9406,"lon":-80.44002,"state":"foundered"}],"backward_particles":[{"lat":27.88969,"lon":-80.4945},{"lat":27.71077,"lon":-80.36733},{"lat":27.8597,"lon":-80.55584},{"lat":27.80141,"lon":-80.34955},{"lat":27.79171,"lon":-80.41475},{"lat":27.72463,"lon":-80.41089},{"lat":27.83017,"lon":-80.42683},{"lat":27.80263,"lon":-80.44981},{"lat":27.79299,"lon":-80.44538},{"lat":27.76739,"lon":-80.36742},{"lat":27.78032,"lon":-80.46064},{"lat":27.75743,"lon":-80.42605},{"lat":27.66516,"lon":-80.30187},{"lat":27.75376,"lon":-80.38943},{"lat":27.82553,"lon":-80.42599},{"lat":27.74036,"lon":-80.38235},{"lat":27.83457,"lon":-80.48662},{"lat":27.7758,"lon":-80.43669},{"lat":27.79352,"lon":-80.45219},{"lat":27.74194,"lon":-80.38365},{"lat":27.78247,"lon":-80.43771},{"lat":27.79028,"lon":-80.44271},{"lat":27.73156,"lon":-80.37922},{"lat":27.68042,"lon":-80.35316},{"lat":27.82336,"lon":-80.45955},{"lat":27.85838,"lon":-80.44151},{"lat":27.71953,"lon":-80.37322},{"lat":27.73728,"lon":-80.41639},{"lat":27.79143,"lon":-80.41493},{"lat":27.78507,"lon":-80.3504},{"lat":27.72654,"lon":-80.40826},{"lat":27.79215,"lon":-80.4112},{"lat":27.71895,"lon":-80.37277},{"lat":27.75395,"lon":-80.38771},{"lat":27.80741,"lon":-80.45243},{"lat":27.84335,"lon":-80.43519},{"lat":27.80148,"lon":-80.44932},{"lat":27.74644,"lon":-80.38602},{"lat":27.74914,"lon":-80.48532},{"lat":27.84934,"lon":-80.47386},{"lat":27.79321,"lon":-80.45202},{"lat":27.85219,"lon":-80.48138},{"lat":27.79688,"lon":-80.41383},{"lat":27.73999,"lon":-80.41478},{"lat":27.81086,"lon":-80.45343},{"lat":27.83356,"lon":-80.46522},{"lat":27.7639,"lon":-80.46464},{"lat":27.79149,"lon":-80.41476},{"lat":27.67749,"lon":-80.35113},{"lat":27.79257,"lon":-80.41015},{"lat":27.80801,"lon":-80.45069},{"lat":27.77644,"lon":-80.43648},{"lat":27.72906,"lon":-80.41194},{"lat":27.85114,"lon":-80.47399},{"lat":27.86121,"lon":-80.44507},{"lat":27.84366,"lon":-80.61214},{"lat":27.80038,"lon":-80.40752},{"lat":27.85717,"lon":-80.44533},{"lat":27.88805,"lon":-80.49638},{"lat":27.85797,"lon":-80.47752},{"lat":27.85516,"lon":-80.48257},{"lat":27.76231,"lon":-80.4294},{"lat":27.8297,"lon":-80.47227},{"lat":27.72511,"lon":-80.40887},{"lat":27.84053,"lon":-80.49699},{"lat":27.82279,"lon":-80.45818},{"lat":27.80516,"lon":-80.45138},{"lat":27.81698,"lon":-80.45713},{"lat":27.75848,"lon":-80.38993},{"lat":27.74441,"lon":-80.4197},{"lat":27.81188,"lon":-80.46331},{"lat":27.84081,"lon":-80.48176},{"lat":27.81124,"lon":-80.46733},{"lat":27.80194,"lon":-80.41559},{"lat":27.74336,"lon":-80.38441},{"lat":27.86916,"lon":-80.4493},{"lat":27.91372,"lon":-80.45493},{"lat":27.80168,"lon":-80.41517},{"lat":27.79711,"lon":-80.49901},{"lat":27.6773,"lon":-80.3477},{"lat":27.83253,"lon":-80.45815},{"lat":27.77205,"lon":-80.44756},{"lat":27.84909,"lon":-80.48732},{"lat":27.78021,"lon":-80.45703},{"lat":27.76355,"lon":-80.39612},{"lat":27.69124,"lon":-80.46186},{"lat":27.88573,"lon":-80.45146},{"lat":27.752,"lon":-80.38666},{"lat":27.78637,"lon":-80.44198},{"lat":27.74298,"lon":-80.38476},{"lat":27.83216,"lon":-80.46377},{"lat":27.83539,"lon":-80.45521},{"lat":27.82013,"lon":-80.48198},{"lat":27.69651,"lon":-80.35953},{"lat":27.77433,"lon":-80.43557},{"lat":27.81283,"lon":-80.45508},{"lat":27.72808,"lon":-80.37673},{"lat":27.82327,"lon":-80.45902},{"lat":27.79956,"lon":-80.41372},{"lat":27.77032,"lon":-80.39966},{"lat":27.74959,"lon":-80.3866},{"lat":27.78397,"lon":-80.43914},{"lat":27.86274,"lon":-80.45264},{"lat":27.8577,"lon":-80.44509},{"lat":27.75972,"lon":-80.52276},{"lat":27.76392,"lon":-80.50309},{"lat":27.83353,"lon":-80.46578},{"lat":27.8201,"lon":-80.4237},{"lat":27.78974,"lon":-80.44205},{"lat":27.71985,"lon":-80.40606},{"lat":27.78538,"lon":-80.4412},{"lat":27.75006,"lon":-80.3884},{"lat":27.87928,"lon":-80.48754},{"lat":27.83222,"lon":-80.47199},{"lat":27.80544,"lon":-80.41862},{"lat":27.82109,"lon":-80.4591},{"lat":27.78707,"lon":-80.4082},{"lat":27.64,"lon":-80.22934},{"lat":27.68663,"lon":-80.31831},{"lat":27.79821,"lon":-80.44746},{"lat":27.81682,"lon":-80.42266},{"lat":27.77173,"lon":-80.4339},{"lat":27.76993,"lon":-80.47113},{"lat":27.72849,"lon":-80.33893},{"lat":27.8047,"lon":-80.44953},{"lat":27.83462,"lon":-80.51764},{"lat":27.78671,"lon":-80.37955},{"lat":27.84463,"lon":-80.42955},{"lat":27.65498,"lon":-80.34482},{"lat":27.80055,"lon":-80.46984},{"lat":27.76097,"lon":-80.39827},{"lat":27.75221,"lon":-80.42471},{"lat":27.83677,"lon":-80.51456},{"lat":27.75635,"lon":-80.38952},{"lat":27.83597,"lon":-80.46986},{"lat":27.78071,"lon":-80.40281},{"lat":27.76962,"lon":-80.46345},{"lat":27.82869,"lon":-80.46308},{"lat":27.82664,"lon":-80.46197},{"lat":27.8387,"lon":-80.42838}],"post_depositional":{"summary":{"initial_touchdown_coords":{"lat":27.86661,"lon":-80.42248},"current_scatter_centroid":{"lat":27.85992,"lon":-80.44334},"net_artifact_migration_m":2179.7,"ballast_mound_scour_depth_m":5.82,"scatter_ellipse_dimensions_m":{"semi_major":3173.3,"semi_minor":1273.3,"orientation_deg":71.6},"total_storms_analyzed":48,"mobilizing_storm_events":44},"geojson":{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-80.422481,27.866607]},"properties":{"feature_type":"initial_touchdown_site","site_component":"primary_ballast_mound_core","year_of_loss":1715,"water_depth_m":16.423532035529416,"scour_depression_m":5.82,"status":"immobile_scoured_in_place"}},{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[-80.421891,27.866781],[-80.421916,27.866822],[-80.421959,27.866856],[-80.422017,27.866883],[-80.42209,27.866901],[-80.422174,27.866911],[-80.422268,27.866911],[-80.422368,27.866902],[-80.422472,27.866884],[-80.422576,27.866857],[-80.422677,27.866823],[-80.422772,27.866783],[-80.422859,27.866737],[-80.422934,27.866687],[-80.422995,27.866634],[-80.42304,27.866581],[-80.423069,27.866529],[-80.42308,27.866479],[-80.423072,27.866432],[-80.423047,27.866392],[-80.423004,27.866357],[-80.422946,27.86633],[-80.422873,27.866312],[-80.422789,27.866303],[-80.422695,27.866302],[-80.422595,27.866311],[-80.422491,27.86633],[-80.422387,27.866356],[-80.422286,27.86639],[-80.42219,27.866431],[-80.422104,27.866477],[-80.422029,27.866527],[-80.421968,27.866579],[-80.421922,27.866632],[-80.421894,27.866685],[-80.421883,27.866735],[-80.421891,27.866781]]]},"properties":{"feature_type":"ballast_mound_95_percent_contour","site_component":"primary_iron_and_stone_core","status":"anchored_touchdown_location"}},{"type":"Feature","geometry":{"type":"Point","coordinates":[-80.443337,27.859921]},"properties":{"feature_type":"migrated_artifact_scatter_centroid","site_component":"secondary_coin_and_cargo_dispersion","net_displacement_m":2179.7,"status":"post_depositional_storm_migration"}},{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[-80.368346,27.882037],[-80.371229,27.88632],[-80.376302,27.889802],[-80.383412,27.892375],[-80.392343,27.893963],[-80.402823,27.894516],[-80.414535,27.894018],[-80.427121,27.892484],[-80.4402,27.88996],[-80.453375,27.886524],[-80.466245,27.882279],[-80.478418,27.877355],[-80.489526,27.871902],[-80.49923,27.866084],[-80.507236,27.860079],[-80.5133,27.854069],[-80.517239,27.848237],[-80.518932,27.84276],[-80.518328,27.837805],[-80.515446,27.833521],[-80.510373,27.83004],[-80.503262,27.827466],[-80.494332,27.825879],[-80.483851,27.825326],[-80.47214,27.825824],[-80.459553,27.827358],[-80.446474,27.829881],[-80.4333,27.833318],[-80.42043,27.837562],[-80.408256,27.842486],[-80.397149,27.84794],[-80.387445,27.853757],[-80.379439,27.859762],[-80.373374,27.865772],[-80.369436,27.871604],[-80.367743,27.877081],[-80.368346,27.882037]]]},"properties":{"feature_type":"secondary_scatter_95_percent_contour","site_component":"wide_magnetometer_and_metal_detection_corridor","semi_major_m":3173.3,"semi_minor_m":1273.3}},{"type":"Feature","geometry":{"type":"LineString","coordinates":[[-80.422481,27.866607],[-80.443337,27.859921]]},"properties":{"feature_type":"storm_driven_migration_vector","displacement_distance_m":2179.7}}]}}}};
+const CASE_KEYS = Object.keys(CASES);
+
+const oceanTiles = L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}",
+  { attribution: "Esri, GEBCO, NOAA, National Geographic", maxZoom: 13 }
+);
+const oceanLabels = L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/{z}/{y}/{x}",
+  { attribution: "", maxZoom: 13 }
+);
+const darkTiles = L.tileLayer(
+  "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+  { attribution: "&copy; OpenStreetMap &copy; CARTO", maxZoom: 18 }
+);
+const osmTiles = L.tileLayer(
+  "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+  { attribution: "&copy; OpenStreetMap contributors", maxZoom: 18 }
+);
+
+const map = L.map("map", { center: [24.5, -78.0], zoom: 6, layers: [oceanTiles, oceanLabels] });
+
+const contourGroup = L.layerGroup().addTo(map);
+const anchorGroup = L.layerGroup().addTo(map);
+const surveyGroup = L.layerGroup().addTo(map);
+const particleGroup = L.layerGroup().addTo(map);
+const postGroup = L.layerGroup().addTo(map);
+const naiveGroup = L.layerGroup();
+
+L.control.layers(
+  { "ESRI Ocean Bathymetry": oceanTiles, "CartoDB Dark": darkTiles, "OpenStreetMap": osmTiles },
+  {
+    "HPD Search Contours (50/80/95%)": contourGroup,
+    "LKP, Hypotheses & MAP Centroid": anchorGroup,
+    "Prior Negative Surveys": surveyGroup,
+    "Forward / Backward Particles": particleGroup,
+    "Post-Depositional Scatter": postGroup,
+    "Naive Historical Search Circle": naiveGroup
+  },
+  { collapsed: false }
+).addTo(map);
+
+const selectEl = document.getElementById("caseSelect");
+CASE_KEYS.forEach((k) => {
+  const c = CASES[k];
+  const opt = document.createElement("option");
+  opt.value = k;
+  opt.textContent = `${c.name} (${c.year})`;
+  selectEl.appendChild(opt);
+});
+
+let currentBounds = null;
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function fmtCoord(lat, lon) {
+  const latHem = lat >= 0 ? "N" : "S";
+  const lonHem = lon >= 0 ? "E" : "W";
+  return `${Math.abs(lat).toFixed(4)}&deg;${latHem}, ${Math.abs(lon).toFixed(4)}&deg;${lonHem}`;
+}
+
+function renderCase(key) {
+  const c = CASES[key];
+  if (!c) return;
+  contourGroup.clearLayers();
+  anchorGroup.clearLayers();
+  surveyGroup.clearLayers();
+  particleGroup.clearLayers();
+  postGroup.clearLayers();
+  naiveGroup.clearLayers();
+
+  const boundsPts = [[c.lkp.lat, c.lkp.lon], [c.map_centroid.lat, c.map_centroid.lon]];
+
+  // Naive search area circle (off by default in layer toggle)
+  L.circle([c.lkp.lat, c.lkp.lon], {
+    radius: c.lkp.naive_radius_m,
+    color: "#6b7c93", weight: 1.5, dashArray: "6 6", fillOpacity: 0.04
+  }).bindPopup(`<b>Naive Archival Uncertainty Radius</b><br>${(c.lkp.naive_radius_m / 1852).toFixed(1)} nmi (${c.metrics.naive_area_km2} km&sup2;)`).addTo(naiveGroup);
+
+  // Era-calibrated anisotropic 1-sigma navigation ellipse around LKP
+  const latStdM = c.lkp.prior_lat_std_m || c.lkp.prior_std_m;
+  const lonStdM = c.lkp.prior_lon_std_m || c.lkp.prior_std_m;
+  const cosLat = Math.max(0.08, Math.cos(c.lkp.lat * Math.PI / 180.0));
+  const ellPts = [];
+  for (let i = 0; i <= 48; i++) {
+    const th = (2.0 * Math.PI * i) / 48.0;
+    const dx = (c.lkp.east_bias_m || 0) + lonStdM * Math.cos(th);
+    const dy = (c.lkp.north_bias_m || 0) + latStdM * Math.sin(th);
+    ellPts.push([c.lkp.lat + dy / 111139.0, c.lkp.lon + dx / (111139.0 * cosLat)]);
+  }
+  L.polygon(ellPts, {
+    color: "#38bdf8", weight: 1.5, dashArray: "4 4", fillColor: "#38bdf8", fillOpacity: 0.06
+  }).bindPopup(
+    `<b>LKP Navigation Prior (1&sigma;)</b><br>&sigma;<sub>lat</sub> = ${(latStdM / 1852).toFixed(1)} nmi, &sigma;<sub>lon</sub> = ${(lonStdM / 1852).toFixed(1)} nmi (Tier ${c.lkp.credibility_tier})`
+  ).addTo(anchorGroup);
+
+  // Prior negative-survey polygons (Bayesian post-survey attenuation)
+  (c.negative_surveys || []).forEach((ns) => {
+    const sLayer = L.geoJSON(ns.geometry, {
+      style: { color: "#f43f5e", weight: 1.8, dashArray: "5 5", fillColor: "#64748b", fillOpacity: 0.16 }
+    }).bindPopup(
+      `<b>Prior Negative Survey</b><br>${esc(ns.survey_name)}${ns.year ? " (" + ns.year + ")" : ""}<br>P<sub>detect</sub>: <b>${Math.round(ns.detection_probability * 100)}%</b><br>${esc(ns.notes || "")}`
+    ).addTo(surveyGroup);
+    const sb = sLayer.getBounds();
+    if (sb.isValid()) boundsPts.push([sb.getSouth(), sb.getWest()], [sb.getNorth(), sb.getEast()]);
+  });
+
+  // Alternative hypothesis LKP pins
+  (c.hypotheses || []).forEach((hyp) => {
+    if (hyp.hypothesis_id === "primary") return;
+    boundsPts.push([hyp.lat, hyp.lon]);
+    L.circleMarker([hyp.lat, hyp.lon], {
+      radius: 6.5, color: "#06b6d4", weight: 2.2, fillColor: "#cffafe", fillOpacity: 0.92
+    }).bindPopup(
+      `<b>Alternative Hypothesis (${hyp.weight_pct}%)</b><br>${esc(hyp.label)}<br>Coords: ${fmtCoord(hyp.lat, hyp.lon)}<br>Source: ${esc(hyp.source_citation || "archival")}`
+    ).addTo(anchorGroup);
+  });
+
+  // True non-rectangular 95%, 80%, 50% HPD polygons
+  const styles = {
+    "95": { color: "#14b8a6", weight: 2.0, fillColor: "#14b8a6", fillOpacity: 0.18 },
+    "80": { color: "#f59e0b", weight: 2.0, fillColor: "#f59e0b", fillOpacity: 0.25 },
+    "50": { color: "#ef4444", weight: 2.4, fillColor: "#ef4444", fillOpacity: 0.34 }
+  };
+  ["95", "80", "50"].forEach((lvl) => {
+    const entry = c.contours[lvl];
+    if (!entry) return;
+    const layer = L.geoJSON(entry.geometry, { style: styles[lvl] }).bindPopup(
+      `<b>${lvl}% HPD Search Contour</b><br>Case: ${esc(c.name)}<br>Area: <b>${entry.area_km2} km&sup2;</b><br>SAR vs Naive: <b>${c.metrics.sar_pct}%</b>`
+    ).addTo(contourGroup);
+    const b = layer.getBounds();
+    if (b.isValid()) {
+      boundsPts.push([b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]);
+    }
+  });
+
+  // Forward particle cloud (distinct colors for reef grounding, deep foundering, and still-floating states)
+  const stateColors = {
+    grounded_on_reef: "#22c55e",
+    foundered: "#3b82f6",
+    sailing_damaged: "#facc15",
+    heaved_to: "#facc15",
+    jettisoning_cargo: "#facc15",
+    derelict_dead_drift: "#facc15",
+    floating: "#facc15"
+  };
+  c.forward_particles.forEach((p) => {
+    const col = stateColors[p.state] || "#facc15";
+    L.circleMarker([p.lat, p.lon], {
+      radius: 2.6, color: col,
+      fillColor: col, fillOpacity: 0.68, weight: 0.5
+    }).addTo(particleGroup);
+  });
+
+  // Backward seafloor-projected clue cloud
+  c.backward_particles.forEach((p) => {
+    L.circleMarker([p.lat, p.lon], {
+      radius: 2.6, color: "#c084fc", fillColor: "#c084fc", fillOpacity: 0.65, weight: 0.5
+    }).addTo(particleGroup);
+  });
+
+  // LKP marker
+  L.circleMarker([c.lkp.lat, c.lkp.lon], {
+    radius: 7, color: "#0ea5e9", weight: 2.5, fillColor: "#e0f2fe", fillOpacity: 0.95
+  }).bindPopup(
+    `<b>Archival LKP</b><br>${esc(c.name)} (${c.year})<br>Coords: ${fmtCoord(c.lkp.lat, c.lkp.lon)}<br>Provenance: ${esc(c.lkp.provenance)} (Tier ${c.lkp.credibility_tier})`
+  ).addTo(anchorGroup);
+
+  // Downstream evidence pin
+  if (c.downstream_evidence) {
+    const ev = c.downstream_evidence;
+    boundsPts.push([ev.lat, ev.lon]);
+    L.circleMarker([ev.lat, ev.lon], {
+      radius: 7, color: "#a855f7", weight: 2.5, fillColor: "#f3e8ff", fillOpacity: 0.95
+    }).bindPopup(
+      `<b>Downstream Evidence (+${ev.hours_after_sink} h)</b><br>${esc(ev.description)}<br>Coords: ${fmtCoord(ev.lat, ev.lon)}`
+    ).addTo(anchorGroup);
+  }
+
+  // MAP Centroid marker
+  L.circleMarker([c.map_centroid.lat, c.map_centroid.lon], {
+    radius: 8, color: "#dc2626", weight: 2.5, fillColor: "#fef08a", fillOpacity: 1.0
+  }).bindPopup(
+    `<b>Predicted MAP Search Centroid</b><br>Coords: <b>${fmtCoord(c.map_centroid.lat, c.map_centroid.lon)}</b><br>Mean Depth: ${c.map_centroid.predicted_depth_m} m<br>95% HPD Area: ${c.metrics.area_95_km2} km&sup2; (SAR ${c.metrics.sar_pct}%)`
+  ).addTo(anchorGroup);
+
+  // Ground truth pin (benchmarks only)
+  if (c.ground_truth) {
+    const gt = c.ground_truth;
+    boundsPts.push([gt.lat, gt.lon]);
+    L.circleMarker([gt.lat, gt.lon], {
+      radius: 8, color: "#15803d", weight: 2.5, fillColor: "#4ade80", fillOpacity: 1.0
+    }).bindPopup(
+      `<b>Confirmed Archaeological Ground Truth</b><br>Coords: ${fmtCoord(gt.lat, gt.lon)}<br>Centroid Error: <b>${gt.centroid_error_km} km</b> (${gt.centroid_error_nmi} nmi)<br>Contained: 50%=${gt.in_50}, 80%=${gt.in_80}, 95%=${gt.in_95}`
+    ).addTo(anchorGroup);
+  }
+
+  // Post-depositional scatter & storm migration
+  if (c.post_depositional && c.post_depositional.geojson) {
+    L.geoJSON(c.post_depositional.geojson, {
+      style: (feat) => {
+        const ft = feat.properties && feat.properties.feature_type;
+        if (ft === "secondary_scatter_95_percent_contour") return { color: "#fb923c", weight: 1.5, dashArray: "3 3", fillOpacity: 0.14 };
+        if (ft === "ballast_mound_95_percent_contour") return { color: "#facc15", weight: 2, fillOpacity: 0.3 };
+        return { color: "#fb923c", weight: 2.5 };
+      },
+      pointToLayer: (feat, latlng) => L.circleMarker(latlng, { radius: 4, color: "#fb923c", fillColor: "#ffedd5", fillOpacity: 0.9 }),
+      onEachFeature: (feat, layer) => {
+        const p = feat.properties || {};
+        layer.bindPopup(`<b>Post-Depositional Site Feature</b><br>${esc(p.feature_type || "")}<br>${esc(p.site_component || "")}`);
+      }
+    }).addTo(postGroup);
+  }
+
+  currentBounds = L.latLngBounds(boundsPts).pad(0.22);
+  map.fitBounds(currentBounds);
+
+  // Render sidebar summary
+  const postSum = c.post_depositional ? c.post_depositional.summary : null;
+  const gtHtml = c.ground_truth ? `
+    <h2>Ground Truth Validation</h2>
+    <table class="kv">
+      <tr><td>Confirmed Site</td><td>${fmtCoord(c.ground_truth.lat, c.ground_truth.lon)}</td></tr>
+      <tr><td>MAP Error</td><td>${c.ground_truth.centroid_error_km} km (${c.ground_truth.centroid_error_nmi} nmi)</td></tr>
+      <tr><td>HPD Containment</td><td>50%: ${c.ground_truth.in_50 ? "Yes" : "No"} | 80%: ${c.ground_truth.in_80 ? "Yes" : "No"} | 95%: ${c.ground_truth.in_95 ? "Yes" : "No"}</td></tr>
+    </table>` : "";
+
+  const postHtml = postSum ? `
+    <h2>Post-Depositional Site Formation</h2>
+    <table class="kv">
+      <tr><td>IBTrACS Storms Replayed</td><td>${postSum.total_storms_analyzed} (${postSum.mobilizing_storm_events} mobilizing)</td></tr>
+      <tr><td>Net Artifact Migration</td><td>${postSum.net_artifact_migration_m} m</td></tr>
+      <tr><td>Ballast Scour Depth</td><td>${postSum.ballast_mound_scour_depth_m} m</td></tr>
+    </table>` : "";
+
+  const hypHtml = (c.hypotheses && c.hypotheses.length > 1) ? `
+    <h2>Archival LKP Hypotheses</h2>
+    <table class="kv">
+      ${c.hypotheses.map((h) => `<tr><td>${esc(h.label)} (${h.weight_pct}%)</td><td>${fmtCoord(h.lat, h.lon)}</td></tr>`).join("")}
+    </table>` : "";
+
+  const survHtml = (c.negative_surveys && c.negative_surveys.length > 0) ? `
+    <h2>Prior Negative Surveys</h2>
+    <table class="kv">
+      ${c.negative_surveys.map((s) => `<tr><td>${esc(s.survey_name)}</td><td>P_det=${Math.round(s.detection_probability * 100)}%</td></tr>`).join("")}
+    </table>` : "";
+
+  document.getElementById("caseMeta").innerHTML = `
+    <div>
+      <span class="badge ${c.is_missing_target ? "badge-missing" : "badge-bench"}">${c.is_missing_target ? "UNFOUND TARGET" : "BENCHMARK"}</span>
+      <span class="badge badge-check">${esc(c.metrics.inverse_check)}</span>
+    </div>
+    <p class="desc">${esc(c.description)}</p>
+    <div class="grid">
+      <div class="card"><div class="k">Search Area Reduction</div><div class="v">${c.metrics.sar_pct}%</div></div>
+      <div class="card"><div class="k">95% HPD Area</div><div class="v">${c.metrics.area_95_km2} km&sup2;</div></div>
+      <div class="card"><div class="k">50% Core Area</div><div class="v">${c.metrics.area_50_km2 != null ? c.metrics.area_50_km2 + " km&sup2;" : "N/A"}</div></div>
+      <div class="card"><div class="k">Seafloor Termination</div><div class="v">${c.metrics.terminal_pct}%</div></div>
+    </div>
+    <h2>Priority Search Target (MAP)</h2>
+    <table class="kv">
+      <tr><td>MAP Coordinates</td><td><b>${fmtCoord(c.map_centroid.lat, c.map_centroid.lon)}</b></td></tr>
+      <tr><td>Predicted Depth</td><td>${c.map_centroid.predicted_depth_m} m</td></tr>
+      <tr><td>Archival LKP</td><td>${fmtCoord(c.lkp.lat, c.lkp.lon)} (Tier ${c.lkp.credibility_tier})</td></tr>
+      <tr><td>Particles (G / F / Fl)</td><td>${c.metrics.grounded_n} / ${c.metrics.foundered_n} / ${c.metrics.floating_n}</td></tr>
+    </table>
+    <div style="margin-top:6px;">
+      <button id="copyCoordBtn">Copy MAP Lat/Lon</button><span id="copyMsg" class="copy-msg"></span>
+    </div>
+    <h2>Vessel Hull &amp; Windage</h2>
+    <table class="kv">
+      <tr><td>L &times; B &times; T</td><td>${c.vessel.length_m} &times; ${c.vessel.beam_m} &times; ${c.vessel.draft_m} m</td></tr>
+      <tr><td>Displacement</td><td>${c.vessel.displacement_tonnes.toLocaleString()} t</td></tr>
+      <tr><td>Windage Area (A_above)</td><td>${c.vessel.above_water_area_m2} m&sup2;</td></tr>
+      <tr><td>Windage Ratio &radic;(Aa/Ab)</td><td>${c.vessel.windage_ratio} (slope ${c.vessel.leeway_slope})</td></tr>
+    </table>
+    <h2>Environmental Forcing</h2>
+    <table class="kv">
+      <tr><td>Bathymetry</td><td>${esc(c.metrics.bathymetry_source)}</td></tr>
+      <tr><td>Currents</td><td>${esc(c.metrics.current_source)}</td></tr>
+      <tr><td>Storm Forcing</td><td>${esc(c.metrics.storm_source)}</td></tr>
+      <tr><td>Inverse Check</td><td>${esc(c.metrics.inverse_check)}</td></tr>
+      <tr><td>Downstream Clue</td><td>${c.downstream_evidence ? "+" + c.downstream_evidence.hours_after_sink + " h (" + (c.metrics.has_bwd_overlap ? "fused" : "disjoint") + ")" : "None"}</td></tr>
+    </table>
+    ${hypHtml}
+    ${survHtml}
+    ${gtHtml}
+    ${postHtml}
+    <h2>Legend</h2>
+    <div class="legend">
+      <div class="leg-item"><span class="swatch" style="background:#ef4444;"></span>50% HPD</div>
+      <div class="leg-item"><span class="swatch" style="background:#f59e0b;"></span>80% HPD</div>
+      <div class="leg-item"><span class="swatch" style="background:#14b8a6;"></span>95% HPD</div>
+      <div class="leg-item"><span class="dot" style="background:#22c55e;"></span>Grounded</div>
+      <div class="leg-item"><span class="dot" style="background:#3b82f6;"></span>Foundered</div>
+      <div class="leg-item"><span class="dot" style="background:#facc15;"></span>Floating</div>
+      <div class="leg-item"><span class="dot" style="background:#c084fc;"></span>Backtracked</div>
+      <div class="leg-item"><span class="dot" style="background:#fef08a;border:2px solid #dc2626;"></span>MAP</div>
+      <div class="leg-item"><span class="dot" style="background:#e0f2fe;border:2px solid #0ea5e9;"></span>LKP</div>
+      <div class="leg-item"><span class="dot" style="background:#f3e8ff;border:2px solid #a855f7;"></span>Debris/Clue</div>
+      <div class="leg-item"><span class="dot" style="background:#4ade80;border:2px solid #15803d;"></span>Ground Truth</div>
+    </div>
+  `;
+
+  document.getElementById("copyCoordBtn").onclick = () => {
+    const txt = `${c.map_centroid.lat.toFixed(5)}, ${c.map_centroid.lon.toFixed(5)}`;
+    if (navigator.clipboard) navigator.clipboard.writeText(txt);
+    document.getElementById("copyMsg").textContent = `Copied ${txt}`;
+  };
+}
+
+selectEl.addEventListener("change", () => renderCase(selectEl.value));
+document.getElementById("fitBtn").addEventListener("click", () => {
+  if (currentBounds) map.fitBounds(currentBounds);
+});
+
+if (CASE_KEYS.length > 0) renderCase(CASE_KEYS[0]);
+</script>
+</body>
+</html>

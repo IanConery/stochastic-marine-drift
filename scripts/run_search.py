@@ -1,8 +1,8 @@
 """End-to-end archival-to-search CLI for YAML case dossiers, archival intake, and interactive HTML maps.
 
 Examples:
-  # Run a single YAML dossier and write both GeoJSON and an interactive Leaflet HTML map:
-  python scripts/run_search.py cases/missing/marine_sulphur_queen_1963.yaml \
+  # Run a single case folder or YAML dossier and write both GeoJSON and an interactive Leaflet HTML map:
+  python scripts/run_search.py cases/missing/marine_sulphur_queen_1963/dossier.yaml \
       --html data/processed/msq_search.html --geojson data/processed/msq_search.geojson
 
   # Run every missing-wreck YAML dossier in cases/missing/ into a single multi-wreck atlas:
@@ -30,7 +30,7 @@ from src.ingest.archival_intake import (
     draft_dossier_from_text,
     draft_dossier_from_url,
 )
-from src.ingest.dossier import WreckCaseDossier, load_dossier, save_dossier
+from src.ingest.dossier import WreckCaseDossier, discover_dossiers, load_dossier, save_dossier
 from src.models.validation import CaseBenchmarkResult, HistoricalBenchmarkRunner
 from src.utils.map_viewer import render_search_map_html
 
@@ -65,6 +65,12 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
     p.add_argument("--no-inverse-check", action="store_true", help="Disable paired-wreck inverse verification check.")
     p.add_argument("--no-tides", action="store_true", help="Disable harmonic tidal elevation and shelf current forcing.")
+    p.add_argument(
+        "--crew-psych",
+        choices=("off", "on", "compare"),
+        default=None,
+        help="Experimental human & captain decision mode: off (baseline), on, or compare (2-pass seed-matched).",
+    )
     p.add_argument("--html", type=str, default=None, help="Path to write standalone interactive Leaflet HTML map.")
     p.add_argument("--geojson", type=str, default=None, help="Path to write GeoJSON FeatureCollection of HPD contours.")
     p.add_argument("--summary-json", type=str, default=None, help="Path to write JSON summary report.")
@@ -110,12 +116,12 @@ def main() -> int:
             print("[draft] Review/edit the YAML dossier, then pass it to scripts/run_search.py to run search.")
             return 0
 
-    # 2. Collect YAML dossier paths
+    # 2. Collect YAML dossier paths (supports flat *.yaml, per-case folders, and <case_id>/dossier.yaml)
     yaml_paths: List[Path] = [Path(p) for p in args.dossiers]
     if args.all_missing:
-        yaml_paths.extend(sorted((REPO_ROOT / "cases" / "missing").glob("*.yaml")))
+        yaml_paths.extend(discover_dossiers(REPO_ROOT / "cases" / "missing"))
     if args.all_benchmarks:
-        yaml_paths.extend(sorted((REPO_ROOT / "cases" / "benchmarks").glob("*.yaml")))
+        yaml_paths.extend(discover_dossiers(REPO_ROOT / "cases" / "benchmarks"))
 
     for yp in yaml_paths:
         dossiers.append(load_dossier(yp))
@@ -129,6 +135,7 @@ def main() -> int:
         num_particles=args.particles,
         use_inverse_check=not args.no_inverse_check,
         enable_tides=not args.no_tides,
+        crew_psychology_mode=args.crew_psych,
     )
     results: Dict[str, CaseBenchmarkResult] = {}
     for d in dossiers:
@@ -145,6 +152,14 @@ def main() -> int:
             f"| 95% HPD={m.model_search_area_95_km2:.1f} km² | SAR={m.search_area_reduction_pct:.1f}% "
             f"| storm={storm_tag} | check={inv_tag}{err_part}"
         )
+        if bi and bi.psychology_comparison:
+            pc = bi.psychology_comparison
+            d_err_str = f" | dErr={pc['err_delta_km']:+.2f} km" if pc.get("err_delta_km") is not None else ""
+            print(
+                f"  [crew-psych compare] MAP shift={pc['map_shift_km']:.2f} km "
+                f"(off=({pc['off_map_lat']:.4f},{pc['off_map_lon']:.4f}) -> on=({pc['on_map_lat']:.4f},{pc['on_map_lon']:.4f})) "
+                f"| grounded {pc['off_grounded_pct']}% -> {pc['on_grounded_pct']}%{d_err_str}"
+            )
 
     # 4. Write outputs
     html_out = args.html

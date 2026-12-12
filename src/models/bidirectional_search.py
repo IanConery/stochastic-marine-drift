@@ -38,6 +38,7 @@ from src.models.forward_drift import (
 from src.models.foundering import DynamicFounderingModel
 from src.models.inverse_backtracker import DEFAULT_INVERSE_MODEL_PATH, InverseBacktrackModel
 from src.models.neural_ode import PhysicsInformedNeuralODE
+from src.modules.coastal_bathymetry import CompositeBathymetricGrid, attach_coastal_crm_tiles
 from src.modules.coastline import get_cached_coastline_mask
 from src.modules.collision import BathymetricGrid
 from src.modules.current import (
@@ -95,14 +96,14 @@ _ENV_CACHE: Dict[str, Any] = {}
 
 
 def get_cached_etopo_grid(etopo_path: str | Path = DEFAULT_ETOPO_PATH) -> Optional[BathymetricGrid]:
-    """Load and cache NOAA ETOPO bathymetry (preferring 30s ETOPO 2022 when cached)."""
+    """Load and cache NOAA ETOPO bathymetry fused with 3-arc-second (~90 m) CRM coastal tiles when cached."""
     path = resolve_best_bathymetry_path(etopo_path)
     key = f"etopo:{path.resolve()}"
     if key in _ENV_CACHE:
         return _ENV_CACHE[key]
     if not path.exists():
         return None
-    grid = load_etopo_bathymetry(path)
+    grid = attach_coastal_crm_tiles(load_etopo_bathymetry(path))
     _ENV_CACHE[key] = grid
     return grid
 
@@ -308,6 +309,100 @@ class DownstreamEvidence:
     evidence_profile: Optional[VesselProfile] = None
 
 
+@dataclass(frozen=True)
+class NegativeSurveyZone:
+    """Prior sonar/magnetometer survey polygon that yielded negative detection, with sensor P_detect."""
+
+    survey_name: str
+    detection_probability: float
+    polygon_lon_lat: Tuple[Tuple[float, float], ...]
+    year: Optional[int] = None
+    notes: str = ""
+
+    @classmethod
+    def from_bbox_or_polygon(
+        cls,
+        survey_name: str,
+        detection_probability: float = 0.80,
+        bbox_lon_lat: Optional[Sequence[float]] = None,
+        polygon_lon_lat: Optional[Sequence[Sequence[float]]] = None,
+        year: Optional[int] = None,
+        notes: str = "",
+    ) -> "NegativeSurveyZone":
+        """Construct a closed-ring NegativeSurveyZone from `[lon_min, lat_min, lon_max, lat_max]` or `[[lon, lat], ...]`."""
+        p_det = min(0.99, max(0.01, float(detection_probability)))
+        if polygon_lon_lat and len(polygon_lon_lat) >= 3:
+            pts = [(float(pt[0]), float(pt[1])) for pt in polygon_lon_lat]
+        elif bbox_lon_lat and len(bbox_lon_lat) == 4:
+            lo0, la0, lo1, la1 = (float(v) for v in bbox_lon_lat)
+            lo_min, lo_max = min(lo0, lo1), max(lo0, lo1)
+            la_min, la_max = min(la0, la1), max(la0, la1)
+            pts = [
+                (lo_min, la_min),
+                (lo_max, la_min),
+                (lo_max, la_max),
+                (lo_min, la_max),
+            ]
+        else:
+            raise ValueError(f"NegativeSurveyZone '{survey_name}' requires polygon_lon_lat (>=3 pts) or bbox_lon_lat (4 vals).")
+        if pts[0] != pts[-1]:
+            pts.append(pts[0])
+        return cls(
+            survey_name=survey_name,
+            detection_probability=p_det,
+            polygon_lon_lat=tuple(pts),
+            year=year,
+            notes=notes,
+        )
+
+    def contains_grid(self, lon_mesh: np.ndarray, lat_mesh: np.ndarray) -> np.ndarray:
+        """Vectorized ray-casting point-in-polygon mask over 2D `(LON, LAT)` meshgrids."""
+        ring = self.polygon_lon_lat
+        if len(ring) < 4:
+            return np.zeros(lon_mesh.shape, dtype=bool)
+        xs = np.asarray([p[0] for p in ring], dtype=np.float64)
+        ys = np.asarray([p[1] for p in ring], dtype=np.float64)
+        inside = np.zeros(lon_mesh.shape, dtype=bool)
+        # Fast bounding-box prefilter
+        in_bbox = (
+            (lon_mesh >= float(xs.min()))
+            & (lon_mesh <= float(xs.max()))
+            & (lat_mesh >= float(ys.min()))
+            & (lat_mesh <= float(ys.max()))
+        )
+        if not np.any(in_bbox):
+            return inside
+        qx = lon_mesh[in_bbox]
+        qy = lat_mesh[in_bbox]
+        sub_in = np.zeros(qx.shape, dtype=bool)
+        for i in range(len(ring) - 1):
+            x1, y1 = xs[i], ys[i]
+            x2, y2 = xs[i + 1], ys[i + 1]
+            cond = (y1 > qy) != (y2 > qy)
+            if np.any(cond):
+                dy = (y2 - y1) if abs(y2 - y1) > 1e-15 else 1e-15
+                x_int = (x2 - x1) * (qy - y1) / dy + x1
+                sub_in ^= cond & (qx < x_int)
+        inside[in_bbox] = sub_in
+        return inside
+
+
+@dataclass(frozen=True)
+class SearchHypothesis:
+    """Weighted alternative archival LKP / weather / drift scenario for multi-hypothesis mixture search."""
+
+    hypothesis_id: str
+    label: str
+    weight: float
+    lkp_lat: float
+    lkp_lon: float
+    drift_duration_hours: Optional[float] = None
+    prior: Optional[EpistemicPrior] = None
+    u10_wind_m_s: Optional[float] = None
+    v10_wind_m_s: Optional[float] = None
+    source_citation: str = ""
+
+
 @dataclass
 class KDEClosureResult:
     """Calibrated 2D Gaussian KDE joint posterior P_joint(x) ∝ P_fwd(x) · P_bwd(x) and HPD search contours."""
@@ -339,6 +434,7 @@ class KDEClosureResult:
     bwd_seafloor_lats: List[float] = field(default_factory=list)
     bwd_seafloor_lons: List[float] = field(default_factory=list)
     inverse_check_applied: bool = False
+    negative_surveys_applied: int = 0
 
 
 @dataclass
@@ -385,6 +481,9 @@ class BiDirectionalSearchResult:
     survival_model_label: str = "structural_fatigue"
     drift_residual_label: str = "none"
     inverse_check_label: str = "none"
+    crew_psychology_mode: str = "off"
+    psychology_summary: Optional[Dict[str, Any]] = None
+    psychology_comparison: Optional[Dict[str, Any]] = None
 
     def summary_row(self) -> Dict[str, Any]:
         """Return a flat tabular summary dict for DataFrames and JSON reports."""
@@ -416,6 +515,7 @@ class BiDirectionalSearchResult:
             "final_in_50": self.final_in_50,
             "pinn_loss_ns": self.pinn_ode_diagnostics.get("loss_ns") if self.pinn_ode_diagnostics else None,
             "roundtrip_lkp_err_km": round(self.roundtrip_lkp_error_km, 2) if self.roundtrip_lkp_error_km is not None else None,
+            "crew_psychology_mode": self.crew_psychology_mode,
         }
 
 
@@ -517,6 +617,7 @@ def compute_kde_joint_closure(
     rng_seed: int = 42,
     inverse_check_fn: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None,
     inverse_check_weight: float = 0.35,
+    negative_surveys: Optional[Sequence[NegativeSurveyZone]] = None,
 ) -> KDEClosureResult:
     """Compute Bayesian 2D KDE joint posterior P_joint(x) ∝ P_fwd(x) · P_check(x)^alpha · P_bwd(x)^gamma."""
     f_lat = np.asarray(fwd_lats, dtype=np.float64)
@@ -582,6 +683,19 @@ def compute_kde_joint_closure(
         bwd_area_95 = 0.0
         has_overlap = inv_applied
         p_joint = p_cur
+
+    neg_applied = 0
+    if negative_surveys:
+        p_surv = p_joint.copy()
+        for surv in negative_surveys:
+            mask_s = surv.contains_grid(LON, LAT)
+            if np.any(mask_s):
+                p_det = min(0.99, max(0.0, float(surv.detection_probability)))
+                p_surv = p_surv * np.where(mask_s, 1.0 - p_det, 1.0)
+                neg_applied += 1
+        surv_sum = float(p_surv.sum())
+        if neg_applied > 0 and surv_sum > 1e-30:
+            p_joint = p_surv / surv_sum
 
     area_50, thr_50 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.50)
     area_80, thr_80 = _hpd_area_and_threshold(p_joint, cell_area_km2, 0.80)
@@ -657,6 +771,7 @@ def compute_kde_joint_closure(
         bwd_seafloor_lats=[float(v) for v in b_lat] if has_bwd else [],
         bwd_seafloor_lons=[float(v) for v in b_lon] if has_bwd else [],
         inverse_check_applied=inv_applied,
+        negative_surveys_applied=neg_applied,
     )
 
 
@@ -831,6 +946,8 @@ class BiDirectionalSearchEngine:
         self,
         custom_bathy: Optional[Union[BathymetricGrid, Callable[[float, float], float]]],
         fallback_depth_m: float,
+        ref_lat: Optional[float] = None,
+        ref_lon: Optional[float] = None,
     ) -> Tuple[Optional[Union[BathymetricGrid, Callable[[float, float], float]]], str]:
         if custom_bathy is not None:
             return custom_bathy, "custom_localized_grid"
@@ -839,6 +956,14 @@ class BiDirectionalSearchEngine:
             grid = get_cached_etopo_grid(self.etopo_path)
             if grid is not None:
                 lbl = "noaa_etopo2022_30s" if "etopo2022" in resolved.name.lower() else "noaa_etopo1"
+                if (
+                    isinstance(grid, CompositeBathymetricGrid)
+                    and ref_lat is not None
+                    and ref_lon is not None
+                ):
+                    mtile = grid.matching_tile(ref_lat, ref_lon)
+                    if mtile is not None:
+                        lbl = f"{mtile.resolution_tag}+{lbl}"
                 return grid, lbl
         return None, f"scalar_{fallback_depth_m:.0f}m"
 
@@ -882,15 +1007,137 @@ class BiDirectionalSearchEngine:
         current_source: Optional[Union[OceanCurrentGrid, Callable[[float, float], Tuple[float, float]]]] = None,
         month: Optional[int] = None,
         downstream_evidence: Optional[DownstreamEvidence] = None,
+        negative_surveys: Optional[Sequence[NegativeSurveyZone]] = None,
+        alternative_hypotheses: Optional[Sequence[SearchHypothesis]] = None,
+        primary_hypothesis_weight: float = 1.0,
         ground_truth_lat: Optional[float] = None,
         ground_truth_lon: Optional[float] = None,
         run_forensic_roundtrip: bool = False,
         rng_seed: int = 42,
+        psychology_config: Optional[Any] = None,
+        crew_psychology_mode: Optional[str] = None,
     ) -> BiDirectionalSearchResult:
         """Run coupled Forward + Backward + KDE Closure search (strictly blind to ground_truth during search)."""
-        # 1. Resolve NOAA ETOPO1 bathymetry, NOAA AOML surface currents, and NOAA IBTrACS / historical storm
+        eff_psych_mode = (
+            str(crew_psychology_mode).strip().lower()
+            if crew_psychology_mode is not None
+            else (getattr(psychology_config, "mode", "off") if psychology_config is not None else "off")
+        )
+        if eff_psych_mode == "compare":
+            # Counterfactual two-pass run with Common Random Numbers (identical rng_seed)
+            res_off = self.run_search(
+                case_name=case_name,
+                year=year,
+                profile=profile,
+                lkp_lat=lkp_lat,
+                lkp_lon=lkp_lon,
+                drift_duration_hours=drift_duration_hours,
+                naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+                water_depth_m=water_depth_m,
+                u10_wind_m_s=u10_wind_m_s,
+                v10_wind_m_s=v10_wind_m_s,
+                u_ocean_current_m_s=u_ocean_current_m_s,
+                v_ocean_current_m_s=v_ocean_current_m_s,
+                wave_height_hs_m=wave_height_hs_m,
+                wave_period_tp_s=wave_period_tp_s,
+                deep_current_u_m_s=deep_current_u_m_s,
+                deep_current_v_m_s=deep_current_v_m_s,
+                initial_damage_fraction=initial_damage_fraction,
+                prior=prior,
+                loss_date_iso=loss_date_iso,
+                historical_storm=historical_storm,
+                bathymetry_source=bathymetry_source,
+                current_source=current_source,
+                month=month,
+                downstream_evidence=downstream_evidence,
+                negative_surveys=negative_surveys,
+                alternative_hypotheses=alternative_hypotheses,
+                primary_hypothesis_weight=primary_hypothesis_weight,
+                ground_truth_lat=ground_truth_lat,
+                ground_truth_lon=ground_truth_lon,
+                run_forensic_roundtrip=run_forensic_roundtrip,
+                rng_seed=rng_seed,
+                psychology_config=psychology_config,
+                crew_psychology_mode="off",
+            )
+            res_on = self.run_search(
+                case_name=case_name,
+                year=year,
+                profile=profile,
+                lkp_lat=lkp_lat,
+                lkp_lon=lkp_lon,
+                drift_duration_hours=drift_duration_hours,
+                naive_uncertainty_radius_nmi=naive_uncertainty_radius_nmi,
+                water_depth_m=water_depth_m,
+                u10_wind_m_s=u10_wind_m_s,
+                v10_wind_m_s=v10_wind_m_s,
+                u_ocean_current_m_s=u_ocean_current_m_s,
+                v_ocean_current_m_s=v_ocean_current_m_s,
+                wave_height_hs_m=wave_height_hs_m,
+                wave_period_tp_s=wave_period_tp_s,
+                deep_current_u_m_s=deep_current_u_m_s,
+                deep_current_v_m_s=deep_current_v_m_s,
+                initial_damage_fraction=initial_damage_fraction,
+                prior=prior,
+                loss_date_iso=loss_date_iso,
+                historical_storm=historical_storm,
+                bathymetry_source=bathymetry_source,
+                current_source=current_source,
+                month=month,
+                downstream_evidence=downstream_evidence,
+                negative_surveys=negative_surveys,
+                alternative_hypotheses=alternative_hypotheses,
+                primary_hypothesis_weight=primary_hypothesis_weight,
+                ground_truth_lat=ground_truth_lat,
+                ground_truth_lon=ground_truth_lon,
+                run_forensic_roundtrip=run_forensic_roundtrip,
+                rng_seed=rng_seed,
+                psychology_config=psychology_config,
+                crew_psychology_mode="on",
+            )
+            shift_km = haversine_distance_m(
+                res_off.final_map_lat, res_off.final_map_lon, res_on.final_map_lat, res_on.final_map_lon
+            ) / 1000.0
+            res_on.crew_psychology_mode = "compare"
+            res_on.psychology_comparison = {
+                "off_map_lat": round(res_off.final_map_lat, 5),
+                "off_map_lon": round(res_off.final_map_lon, 5),
+                "on_map_lat": round(res_on.final_map_lat, 5),
+                "on_map_lon": round(res_on.final_map_lon, 5),
+                "map_shift_km": round(shift_km, 2),
+                "off_area_95_km2": round(res_off.final_area_95_km2, 2),
+                "on_area_95_km2": round(res_on.final_area_95_km2, 2),
+                "off_grounded_pct": round(100.0 * res_off.grounded_count / max(1, res_off.forward_result.total_count), 1),
+                "on_grounded_pct": round(100.0 * res_on.grounded_count / max(1, res_on.forward_result.total_count), 1),
+                "off_err_km": round(res_off.final_centroid_error_km, 2) if res_off.final_centroid_error_km is not None else None,
+                "on_err_km": round(res_on.final_centroid_error_km, 2) if res_on.final_centroid_error_km is not None else None,
+                "err_delta_km": (
+                    round(res_on.final_centroid_error_km - res_off.final_centroid_error_km, 2)
+                    if (res_on.final_centroid_error_km is not None and res_off.final_centroid_error_km is not None)
+                    else None
+                ),
+                "off_contours_95": res_off.kde_closure.contour_95_polygons if res_off.kde_closure else [],
+                "psychology_summary": res_on.psychology_summary,
+            }
+            return res_on
+
+        active_psych_cfg = None
+        if eff_psych_mode == "on":
+            from src.psychology.policy import CrewPsychologyConfig
+
+            if psychology_config is not None:
+                active_psych_cfg = replace(psychology_config, mode="on")
+            else:
+                active_psych_cfg = CrewPsychologyConfig.build(
+                    mode="on",
+                    year=year,
+                    vessel_name=case_name,
+                )
+        # 1. Resolve NOAA CRM 3s / ETOPO bathymetry, NOAA AOML surface currents, and NOAA IBTrACS / historical storm
         resolved_month = month if month is not None else _parse_month_from_iso(loss_date_iso)
-        bathy_src, bathy_label = self._resolve_bathymetry(bathymetry_source, water_depth_m)
+        bathy_src, bathy_label = self._resolve_bathymetry(
+            bathymetry_source, water_depth_m, ref_lat=lkp_lat, ref_lon=lkp_lon
+        )
         curr_src, curr_label = self._resolve_currents(current_source, resolved_month)
         surv_model = get_cached_survival_model(self.survival_model_path) if self.use_survival_model else None
         if surv_model is not None:
@@ -1026,23 +1273,82 @@ class BiDirectionalSearchEngine:
             subdaily_wind_series=subdaily_series,
         )
 
-        # 2. Forward Monte Carlo Drift Simulation (genuinely grounds on real ETOPO1 reefs or founders + 3D descent)
-        fwd_sim = ForwardDriftSimulator(
-            profile=profile,
-            prior=prior,
-            survival_model=surv_model,
-            dt_seconds=self.dt_seconds,
-            num_particles=self.num_particles,
-            enable_crew_behavior=True,
-            initial_damage_fraction=initial_damage_fraction,
-            rng_seed=rng_seed,
-        )
-        fwd_res = fwd_sim.run(
-            lkp_lat=lkp_lat,
-            lkp_lon=lkp_lon,
-            total_hours=drift_duration_hours,
-            env=env,
-        )
+        # 2. Forward Monte Carlo Drift Simulation (supports single primary LKP or weighted multi-hypothesis mixture)
+        alt_hyps = list(alternative_hypotheses) if alternative_hypotheses else []
+        if not alt_hyps:
+            fwd_sim = ForwardDriftSimulator(
+                profile=profile,
+                prior=prior,
+                survival_model=surv_model,
+                dt_seconds=self.dt_seconds,
+                num_particles=self.num_particles,
+                enable_crew_behavior=True,
+                initial_damage_fraction=initial_damage_fraction,
+                rng_seed=rng_seed,
+                psychology_config=active_psych_cfg,
+            )
+            fwd_res = fwd_sim.run(
+                lkp_lat=lkp_lat,
+                lkp_lon=lkp_lon,
+                total_hours=drift_duration_hours,
+                env=env,
+            )
+        else:
+            hyp_specs = [
+                SearchHypothesis(
+                    hypothesis_id="primary",
+                    label="Primary Archival LKP",
+                    weight=max(1e-4, float(primary_hypothesis_weight)),
+                    lkp_lat=lkp_lat,
+                    lkp_lon=lkp_lon,
+                    drift_duration_hours=drift_duration_hours,
+                    prior=prior,
+                    u10_wind_m_s=u10_wind_m_s,
+                    v10_wind_m_s=v10_wind_m_s,
+                ),
+                *alt_hyps,
+            ]
+            total_w = sum(max(1e-4, float(h.weight)) for h in hyp_specs)
+            merged_particles = []
+            pid_offset = 0
+            for h_idx, hyp in enumerate(hyp_specs):
+                w_norm = max(1e-4, float(hyp.weight)) / total_w
+                n_part = max(8, int(round(w_norm * self.num_particles)))
+                h_env = replace(
+                    env,
+                    u10_wind_m_s=hyp.u10_wind_m_s if hyp.u10_wind_m_s is not None else u10_wind_m_s,
+                    v10_wind_m_s=hyp.v10_wind_m_s if hyp.v10_wind_m_s is not None else v10_wind_m_s,
+                )
+                h_sim = ForwardDriftSimulator(
+                    profile=profile,
+                    prior=hyp.prior if hyp.prior is not None else prior,
+                    survival_model=surv_model,
+                    dt_seconds=self.dt_seconds,
+                    num_particles=n_part,
+                    enable_crew_behavior=True,
+                    initial_damage_fraction=initial_damage_fraction,
+                    rng_seed=rng_seed + 37 * h_idx,
+                    psychology_config=active_psych_cfg,
+                )
+                h_res = h_sim.run(
+                    lkp_lat=hyp.lkp_lat,
+                    lkp_lon=hyp.lkp_lon,
+                    total_hours=(
+                        hyp.drift_duration_hours if hyp.drift_duration_hours is not None else drift_duration_hours
+                    ),
+                    env=h_env,
+                )
+                for p in h_res.particles:
+                    p.particle_id = pid_offset
+                    p.terminal_info["hypothesis_id"] = hyp.hypothesis_id
+                    pid_offset += 1
+                    merged_particles.append(p)
+            fwd_res = ForwardSimulationResult(
+                particles=merged_particles,
+                profile=profile,
+                simulation_duration_hours=drift_duration_hours,
+                dt_seconds=self.dt_seconds,
+            )
 
         grounded_n = len(fwd_res.grounded_particles)
         foundered_n = len(fwd_res.foundered_particles)
@@ -1190,19 +1496,59 @@ class BiDirectionalSearchEngine:
         prior_std_m = (prior.spatial_prior_std_nmi * 1852.0) if prior is not None else 5556.0
         inv_check_fn: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
         if inv_model is not None:
-            def inv_check_fn(glat: np.ndarray, glon: np.ndarray) -> np.ndarray:
-                return inv_model.score_seafloor_grid(
-                    grid_lats=glat,
-                    grid_lons=glon,
-                    lkp_lat=lkp_lat,
-                    lkp_lon=lkp_lon,
-                    profile=profile,
-                    drift_hours=drift_duration_hours,
-                    u_wind=u10_wind_m_s,
-                    v_wind=v10_wind_m_s,
-                    env=env,
-                    prior_std_m=prior_std_m,
-                )
+            if not alt_hyps:
+                def inv_check_fn(glat: np.ndarray, glon: np.ndarray) -> np.ndarray:
+                    return inv_model.score_seafloor_grid(
+                        grid_lats=glat,
+                        grid_lons=glon,
+                        lkp_lat=lkp_lat,
+                        lkp_lon=lkp_lon,
+                        profile=profile,
+                        drift_hours=drift_duration_hours,
+                        u_wind=u10_wind_m_s,
+                        v_wind=v10_wind_m_s,
+                        env=env,
+                        prior_std_m=prior_std_m,
+                    )
+            else:
+                def inv_check_fn(glat: np.ndarray, glon: np.ndarray) -> np.ndarray:
+                    mix_hyps = [
+                        SearchHypothesis(
+                            hypothesis_id="primary",
+                            label="Primary Archival LKP",
+                            weight=max(1e-4, float(primary_hypothesis_weight)),
+                            lkp_lat=lkp_lat,
+                            lkp_lon=lkp_lon,
+                            drift_duration_hours=drift_duration_hours,
+                            prior=prior,
+                            u10_wind_m_s=u10_wind_m_s,
+                            v10_wind_m_s=v10_wind_m_s,
+                        ),
+                        *alt_hyps,
+                    ]
+                    w_tot = sum(max(1e-4, float(h.weight)) for h in mix_hyps)
+                    acc: Optional[np.ndarray] = None
+                    for h in mix_hyps:
+                        wn = max(1e-4, float(h.weight)) / w_tot
+                        h_std_m = (h.prior.spatial_prior_std_nmi * 1852.0) if h.prior is not None else prior_std_m
+                        sc = inv_model.score_seafloor_grid(
+                            grid_lats=glat,
+                            grid_lons=glon,
+                            lkp_lat=h.lkp_lat,
+                            lkp_lon=h.lkp_lon,
+                            profile=profile,
+                            drift_hours=(
+                                h.drift_duration_hours if h.drift_duration_hours is not None else drift_duration_hours
+                            ),
+                            u_wind=h.u10_wind_m_s if h.u10_wind_m_s is not None else u10_wind_m_s,
+                            v_wind=h.v10_wind_m_s if h.v10_wind_m_s is not None else v10_wind_m_s,
+                            env=env,
+                            prior_std_m=h_std_m,
+                        )
+                        sc_norm = sc / max(1e-30, float(sc.sum()))
+                        acc = (wn * sc_norm) if acc is None else (acc + wn * sc_norm)
+                    assert acc is not None
+                    return acc
 
         kde_closure = compute_kde_joint_closure(
             fwd_lats=fwd_lats,
@@ -1214,6 +1560,7 @@ class BiDirectionalSearchEngine:
             rng_seed=rng_seed + 202,
             inverse_check_fn=inv_check_fn,
             inverse_check_weight=0.35,
+            negative_surveys=negative_surveys,
         )
 
         # Always use apples-to-apples calibrated KDE HPD areas & smooth contours
@@ -1313,4 +1660,6 @@ class BiDirectionalSearchEngine:
             survival_model_label=surv_label,
             drift_residual_label=resid_label,
             inverse_check_label=inv_label if kde_closure.inverse_check_applied else "none",
+            crew_psychology_mode=eff_psych_mode,
+            psychology_summary=fwd_res.psychology_summary,
         )

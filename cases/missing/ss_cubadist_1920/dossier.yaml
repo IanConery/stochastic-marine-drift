@@ -1,0 +1,58 @@
+case_id: ss_cubadist_1920
+vessel_name: SS Cubadist
+year: 1920
+loss_date_iso: '1920-02-29'
+is_missing_target: true
+description: >-
+  5,788-GRT Fore River-built steel steam tanker carrying 1,600,000 gallons of
+  dense Cuban blackstrap molasses from Havana to Baltimore; transmitted her
+  final wireless position on February 29, 1920 roughly 111 nmi SSW of Diamond
+  Shoals Lightship before vanishing with all 39 hands in a severe Gulf Stream
+  winter gale.
+sources:
+  - Wireless LKP dispatch reported in Brooklyn Daily Eagle (March 9, 1920) & Boston Globe (March 19, 1920)
+  - https://en.wikipedia.org/wiki/SS_Cubadist
+source_citations:
+  - citation: Wireless position report (Feb 29, 1920), Brooklyn Daily Eagle, March 9, 1920, p. 2
+    credibility_tier: 1
+    weight: 1.6
+    notes: Places SS Cubadist 111 nmi SSW of Diamond Shoals Lightship hours before an intense gale swept the Gulf Stream corridor.
+  - citation: Steamer Lake Elizabeth debris sighting (March 15, 1920), Boston Globe, March 19, 1920, p. 8
+    credibility_tier: 2
+    weight: 1.0
+    notes: Floating bridge woodwork, mattresses, and fire bucket sighted ~50 miles NE of Diamond Shoals downstream in the Gulf Stream.
+vessel:
+  length_m: 118.6
+  beam_m: 16.6
+  draft_m: 8.2
+  freeboard_m: 3.4
+  displacement_tonnes: 11400.0
+  superstructure_or_rig_height_m: 10.5
+  rig_solidity: 0.35
+  hull_material: steel
+  is_modern: true
+  mast_count: 0
+  rig_type: unmasted_power
+  cargo_density_class: dense_bullion_ore
+lkp:
+  lat: 33.37
+  lon: -76.19
+  location_description: Gulf Stream axis ~111 nmi SSW of Diamond Shoals Lightship
+  anchor_type: lkp
+  credibility_tier: 1
+  provenance_type: wireless_position_report
+  spatial_std_nmi: 6.0
+  temporal_std_hours: 3.0
+  naive_radius_nmi: 28.0
+  drift_duration_hours: 10.0
+  initial_damage_fraction: 0.35
+environment:
+  u10_wind_m_s: 14.5
+  v10_wind_m_s: 11.2
+  u_ocean_current_m_s: 0.73
+  v_ocean_current_m_s: 0.90
+  wave_height_hs_m: 6.8
+  wave_period_tp_s: 9.8
+  water_depth_m: 852.8
+  deep_current_u_m_s: 0.24
+  deep_current_v_m_s: 0.30

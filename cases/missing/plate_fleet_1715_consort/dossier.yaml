@@ -10,6 +10,21 @@ description: >-
 sources:
   - Archivo General de Indias (AGI) 1715 Flota survivor depositions
   - Florida Division of Historical Resources 1715 Fleet reef surveys
+source_citations:
+  - citation: Archivo General de Indias (AGI) Contratacion 1715 Flota survivor depositions
+    credibility_tier: 2
+    weight: 1.0
+    notes: Places straggling northern flank consort off Sebastian-Vero reef system.
+  - citation: Florida Division of Historical Resources 1715 Fleet survey records
+    credibility_tier: 1
+    weight: 1.0
+    notes: Documents worked nearshore scatter corridors vs. unlocated outer reef ballast mound.
+negative_surveys:
+  - survey_name: Nearshore Surf-Zone Magnetometer Salvage Corridor
+    year: 1965
+    detection_probability: 0.70
+    bbox_lon_lat: [-80.43, 27.73, -80.38, 27.79]
+    notes: Heavily worked inner surf zone containing secondary scatter without primary 650-t hull mound.
 vessel:
   length_m: 38.0
   beam_m: 11.2

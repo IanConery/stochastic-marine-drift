@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Generate the six Jupyter analysis and benchmark notebooks under notebooks/."""
+"""Generate the Jupyter analysis, benchmark, and experimental notebooks under notebooks/."""
 
+import argparse
 from pathlib import Path
 import nbformat as nbf
 
@@ -611,7 +612,7 @@ Coupled **Forward Monte Carlo Drift ∩ Paired-Wreck Inverse Check ∩ Reverse-T
 
 1. **10 Documented Caribbean & Western Atlantic Shipwrecks (1622–2015):** Spanning shallow coral reefs (4–17 m) to abyssal plains (4,600 m), verifying bathymetric reef grounding, 3D water-column descent, continuous `PhysicsInformedNeuralODE` kinematic reverse-path checks, closed-loop inverse verification ($P_{\text{check}}(\text{LKP} \mid x_{\text{cand}})$), and non-rectangular 50%/80%/95% HPD contour polygons.
 2. **8 Strictly Blind Out-of-Sample NOAA AWOIS Holdout Wrecks:** High-precision hydrographically surveyed AWOIS LKP pairs withheld from inverse calibration, forced strictly with date-specific ERA5 winds and uniform non-tuned priors (zero downstream debris clues).
-3. **6 Undiscovered Historical Shipwreck Projections (`cases/missing/*.yaml`):** Auditable YAML dossiers (*SS Marine Sulphur Queen*, *1715 Fleet Unfound Consort*, *USS Cyclops*, *USS Sea Hawk*, *HMS Atalanta*, and *SS Sylvia L. Ossa*) exported to HPD GeoJSON polygons and an interactive Leaflet HTML atlas.
+3. **6 Undiscovered Historical Shipwreck Projections (`cases/missing/<case_id>/dossier.yaml`):** Auditable YAML dossiers (*SS Marine Sulphur Queen*, *1715 Fleet Unfound Consort*, *USS Cyclops*, *USS Sea Hawk*, *HMS Atalanta*, and *SS Sylvia L. Ossa*) exported to HPD GeoJSON polygons and an interactive Leaflet HTML atlas.
 """),
         _code("""
 import json
@@ -626,7 +627,7 @@ REPO_ROOT = Path.cwd().resolve().parent if Path.cwd().name == "notebooks" else P
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.ingest.dossier import load_dossier
+from src.ingest.dossier import discover_dossiers, load_dossier
 from src.models.bidirectional_search import get_cached_current_grid, get_cached_etopo_grid
 from src.models.inverse_backtracker import InverseBacktrackModel, load_paired_found_wrecks
 from src.models.validation import (
@@ -642,7 +643,7 @@ plt.rcParams["figure.dpi"] = 110
 bathy_path = resolve_best_bathymetry_path()
 etopo_grid = get_cached_etopo_grid(bathy_path)
 current_grid = get_cached_current_grid(REPO_ROOT / "data/raw/environmental/caribbean_currents_monthly.nc")
-missing_dossiers = [load_dossier(p) for p in sorted((REPO_ROOT / "cases/missing").glob("*.yaml"))]
+missing_dossiers = [load_dossier(p) for p in discover_dossiers(REPO_ROOT / "cases/missing")]
 runner = HistoricalBenchmarkRunner(
     num_particles=80,
     dt_seconds=300.0,
@@ -853,7 +854,7 @@ plt.tight_layout()
 plt.show()
 """),
         _md("""
-## 4. Missing Historical Shipwreck Search Projections (`cases/missing/*.yaml`)
+## 4. Missing Historical Shipwreck Search Projections (`cases/missing/<case_id>/dossier.yaml`)
 Applying the coupled forward + paired-wreck inverse-check + downstream backtracking engine across all six curated missing-wreck YAML dossiers:
 
 1. ***SS Marine Sulphur Queen* (Feb 1963):** Western Florida Straits winter gale ∩ USCG Key West debris recovery.
@@ -1081,14 +1082,303 @@ plt.show()
     _write_nb(cells, nb_dir / "06_scenario_weighting_and_fate_classification.ipynb")
 
 
+def build_nb07(nb_dir: Path) -> None:
+    cells = [
+        _md(r"""
+# 07 — Experimental Extension: Human & Captain Crisis Decision Modeling (`src/psychology/`)
+
+> **Experimental Status:** This notebook evaluates the experimental `src/psychology/` behavioral sub-package. It remains `off` by default in baseline physical drift runs and can be toggled between `off` (pure physical baseline), `on` (bounded-rational crew & captain psychology), and `compare` (two-pass counterfactual mode using matched Common Random Numbers).
+
+Physical wind, current, wave, and bathymetry equations govern where a passive hull drifts, yet prior to complete loss of steerage or abandonment, human commanders actively intervene. `src/psychology/` structures pre-sinking human agency across four observable layers:
+
+1. **Institutional `Year` $\times$ `Flag` $\times$ `Service` Priors (`doctrine.py`)**: Chronometer adoption lags between naval warships and merchantmen, the ~1910 wireless SOS jump in offshore rescue expectation, crew-complement manual bilge-pump manpower, and wartime hostile-port avoidance.
+2. **Crew Stamina & Manual Pump Collapse (`fatigue.py`)**: Continuous stamina $E_{\text{crew}}(t) \in [0.08, 1.0]$ modulating manual bilge-pump water ingress and quantal-response decision temperature $\tau(t)$.
+3. **Navigator "Phantom Position" Dead-Reckoning Belief (`belief.py`)**: Overcast storm drift accumulating unmeasured boundary-current set (e.g., Florida Current / Gulf Stream) until `< 28 m` lead-line shoaling triggers coastal surprise.
+4. **Individual Captain Personas (`persona.py` — Klein RPD + Kahneman–Tversky Prospect Theory)**: Bounded Hierarchical Bayesian trait deltas ($\boldsymbol{\theta} = \boldsymbol{\theta}_{\text{era,flag}} + \Delta\boldsymbol{\theta}_{\text{captain}}$, defaulting to $\mathbf{0}$ when unknown), tested on commanders including **Edward Teach ("Blackbeard", *Queen Anne's Revenge*, 1718)**, **Capt. Miguel de Lima (*Urca de Lima*, 1715)**, **Cmdr. William Herndon (*SS Central America*, 1857)**, and **Capt. Michael Davidson (*SS El Faro*, 2015)**.
+"""),
+        _code("""
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+REPO_ROOT = Path.cwd().resolve().parent if Path.cwd().name == "notebooks" else Path.cwd().resolve()
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.ingest.dossier import load_dossier
+from src.models.validation import EXPANDED_HISTORICAL_BENCHMARKS, HistoricalBenchmarkRunner
+from src.psychology import (
+    CURATED_CAPTAIN_PERSONAS,
+    NEUTRAL_CAPTAIN_PERSONA,
+    CrewFatigueState,
+    CrewPsychologyConfig,
+    NavigatorBeliefState,
+    is_roadstead_friendly,
+    manual_pump_flooding_multiplier,
+    resolve_flag_and_era_doctrine,
+    step_crew_fatigue,
+    step_navigator_belief,
+)
+
+sns.set_theme(style="whitegrid", context="notebook")
+plt.rcParams["figure.dpi"] = 110
+print(f"Loaded {len(CURATED_CAPTAIN_PERSONAS)} citation-backed historical captain personas:", list(CURATED_CAPTAIN_PERSONAS.keys()))
+"""),
+        _md(r"""
+## 1. `Year` $\times$ `Flag` $\times$ `Service` Doctrine & Crew Bilge-Pump Stamina Decay
+
+A 400-ton 18th-century Royal Navy frigate carried `180–250` hands able to rotate fresh pumping watches, whereas an equivalent merchant brig carried `10–16` sailors. Below I compare `DoctrinePriors` across eras/flags and simulate 24 hours of hurricane pumping stamina $E_{\text{crew}}(t)$ and its progressive hull-flooding multiplier.
+"""),
+        _code("""
+doctrine_rows = []
+for label, yr, flg, svc in [
+    ("1622 Spanish Treasure Galleon", 1622, "spanish", "treasure_convoy"),
+    ("1718 Caribbean Pirate Flagship", 1718, "pirate_privateer", "privateer_smuggler"),
+    ("1744 British Royal Navy Frigate", 1744, "british", "naval_warship"),
+    ("1805 Coastal Merchant Brig", 1805, "british", "merchant_freighter"),
+    ("1919 Wireless-Era Passenger Liner", 1919, "spanish", "passenger_liner"),
+    ("2015 Modern Container/Ro-Ro Ship", 2015, "us", "merchant_freighter"),
+]:
+    d = resolve_flag_and_era_doctrine(yr, flag=flg, service_type=svc)
+    doctrine_rows.append({
+        "Cohort": label,
+        "Year": yr,
+        "Nav Current Awareness": d.nav_current_awareness,
+        "Offshore Rescue Expect.": d.offshore_rescue_expectation,
+        "Pump Manpower": d.crew_manpower_factor,
+        "Beaching Aversion": d.beaching_aversion,
+        "Jettison Threshold": d.jettison_stress_threshold,
+        "Havana Friendly?": is_roadstead_friendly("havana", yr, flg, svc),
+        "Port Royal Friendly?": is_roadstead_friendly("port_royal", yr, flg, svc),
+    })
+
+doc_df = pd.DataFrame(doctrine_rows)
+display(doc_df)
+
+hours = np.arange(0, 25, 0.5)
+profiles_sim = [
+    ("1744 Royal Navy Frigate (manpower=1.45)", 1.45, False, "#1f77b4"),
+    ("1715 Spanish Flota Consort (manpower=1.05)", 1.05, False, "#ff7f0e"),
+    ("1805 Undermanned Merchant Brig (manpower=0.72)", 0.72, False, "#d62728"),
+]
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+for label, mp, is_mod, col in profiles_sim:
+    st = CrewFatigueState()
+    stam_trace, flood_mult_trace = [], []
+    for h in hours:
+        stam_trace.append(st.stamina)
+        flood_mult_trace.append(manual_pump_flooding_multiplier(st.stamina, is_mod, damage_fraction=0.52))
+        step_crew_fatigue(st, 0.5, wave_height_hs_m=7.2, wind_speed_ms=29.0, flooding_fraction=0.45, crew_manpower_factor=mp, is_modern_powered=is_mod, elapsed_hours=float(h))
+    axes[0].plot(hours, stam_trace, lw=2.3, color=col, label=label)
+    axes[1].plot(hours, flood_mult_trace, lw=2.3, color=col, label=label)
+
+axes[0].axhline(0.35, ls="--", color="gray", lw=1.0, label="Pump-collapse threshold")
+axes[0].set_title("Crew Stamina Decay $E_{crew}(t)$ in Category-2 Hurricane")
+axes[0].set_xlabel("Hours Under Gale & Bilge Pumping")
+axes[0].set_ylabel("Crew Stamina $E_{crew}(t)$")
+axes[0].legend(fontsize=8.5)
+
+axes[1].axhline(1.0, ls=":", color="black", lw=1.0)
+axes[1].set_title("Manual Bilge-Pump Flooding Rate Multiplier")
+axes[1].set_xlabel("Hours Under Gale & Bilge Pumping")
+axes[1].set_ylabel("Flooding Target Multiplier (<1 holds water, >1 losing battle)")
+axes[1].legend(fontsize=8.5)
+plt.tight_layout()
+plt.show()
+"""),
+        _md(r"""
+## 2. Navigator "Phantom Position" Dead-Reckoning Belief vs. Coastal Shoal Surprise
+
+Under overcast storm skies without celestial sights, pre-GPS navigators cannot measure subsurface boundary-current drift ($1.5\text{ m/s}$ northward Florida Current). Below I trace true vs. believed latitude over 16 hours until the vessel unexpectedly shoals onto an `18 m` outer reef bank, triggering a sudden coastal surprise reset.
+"""),
+        _code("""
+sim_hours = np.arange(0, 16.5, 0.5)
+true_lat, true_lon = 24.20, -80.40
+b_1622 = NavigatorBeliefState()
+b_1800_rn = NavigatorBeliefState()
+b_1963 = NavigatorBeliefState()
+
+true_lats, p1622_lats, p1800_lats, p1963_lats, depths = [], [], [], [], []
+for h in sim_hours:
+    # Approach Florida Keys outer reef shelf after hour 13.5
+    depth_now = 160.0 if h < 13.5 else (22.0 if h < 14.5 else 14.0)
+    depths.append(depth_now)
+    true_lats.append(true_lat)
+    p1622_lats.append(b_1622.perceived_position(true_lat, true_lon)[0])
+    p1800_lats.append(b_1800_rn.perceived_position(true_lat, true_lon)[0])
+    p1963_lats.append(b_1963.perceived_position(true_lat, true_lon)[0])
+
+    # Advance true hull northward at 1.45 m/s (~2.8 kt Florida Current)
+    true_lat += (1.45 * 1800.0) / 111_139.0
+    for b_obj, aware in [(b_1622, 0.14), (b_1800_rn, 0.46), (b_1963, 0.86)]:
+        step_navigator_belief(b_obj, true_lat, true_lon, 1800.0, u_ocean_current_ms=0.15, v_ocean_current_ms=1.45, wind_speed_ms=24.0, nav_current_awareness=aware, true_water_depth_m=depth_now)
+
+fig, ax = plt.subplots(figsize=(10.5, 4.6))
+ax.plot(sim_hours, true_lats, "k-", lw=2.6, label="True Hull Latitude (3-kt Florida Current Set)")
+ax.plot(sim_hours, p1622_lats, "--", lw=2.2, color="#d62728", label="1622 Astrolabe Pilot Believed Latitude ('Phantom Position')")
+ax.plot(sim_hours, p1800_lats, "-.", lw=2.0, color="#1f77b4", label="1800 Royal Navy Chronometer Believed Latitude")
+ax.plot(sim_hours, p1963_lats, ":", lw=2.0, color="#2ca02c", label="1963 Radar/LORAN Believed Latitude")
+ax.axvspan(13.5, 16.0, color="#ffe8cc", alpha=0.55, label="Outer Reef Shoaling (<28 m Lead-Line / Breaker Surprise)")
+ax.set_title("Navigator 'Phantom Position' Lag & Sudden Reef-Shoaling Surprise")
+ax.set_xlabel("Elapsed Overcast Storm Hours")
+ax.set_ylabel("Latitude (°N)")
+ax.legend(fontsize=8.5, loc="upper left")
+plt.tight_layout()
+plt.show()
+"""),
+        _md(r"""
+## 3. Two-Pass Counterfactual Case Study: Blackbeard's *Queen Anne's Revenge* (1718) & *Urca de Lima* (1715)
+
+Using `crew_psychology_mode="compare"` with **Common Random Numbers (matched per-particle seeds)**, Pass 1 (`off`) and Pass 2 (`on`) experience identical initial LKP draws, wind gusts, and ocean eddies—so 100% of the spatial shift reflects human decision-making:
+
+* ***Queen Anne's Revenge* (June 10, 1718, Beaufort Inlet, NC):** Vice-Admiralty depositions state Edward Teach ("Blackbeard") deliberately grounded his 40-gun flagship on the Topsail/Beaufort Inlet bar to downsize his 300-man company and secure plunder.
+* ***Urca de Lima* (July 31, 1715, Fort Pierce, FL):** Steered deliberately toward a sandy coastal inlet bar to save the crew from shattering on outer reefs.
+"""),
+        _code(r"""
+qar_target = load_dossier(REPO_ROOT / "cases/experimental/queen_annes_revenge_1718.yaml").to_historical_wreck_target()
+urca_target = EXPANDED_HISTORICAL_BENCHMARKS["urca_de_lima"]
+
+cmp_runner = HistoricalBenchmarkRunner(num_particles=120, dt_seconds=600.0, run_pinn_check=False, crew_psychology_mode="compare")
+qar_cmp = cmp_runner.run_case(qar_target, rng_seed=42)
+urca_cmp = cmp_runner.run_case(urca_target, rng_seed=42)
+
+for title, res in [("Queen Anne's Revenge (1718, Blackbeard)", qar_cmp), ("Urca de Lima (1715, Capt. Miguel de Lima)", urca_cmp)]:
+    pc = res.bidirectional.psychology_comparison
+    ps = pc["psychology_summary"]
+    print(f"=== {title} ===")
+    print(f"  Pure Physics (off) error : {pc['off_err_km']:.2f} km | MAP=({pc['off_map_lat']:.4f}, {pc['off_map_lon']:.4f}) | grounded={pc['off_grounded_pct']}%")
+    print(f"  Captain Psych (on) error : {pc['on_err_km']:.2f} km | MAP=({pc['on_map_lat']:.4f}, {pc['on_map_lon']:.4f}) | grounded={pc['on_grounded_pct']}%")
+    print(f"  Counterfactual MAP shift : {pc['map_shift_km']:.2f} km | Error change: {pc['err_delta_km']:+.2f} km")
+    print(f"  Action distribution (%)  : {ps.get('action_share_pct')}\n")
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 5.6))
+for ax, title, tgt, res in [
+    (axes[0], "Queen Anne's Revenge (1718) — Beaufort Inlet Bar", qar_target, qar_cmp),
+    (axes[1], "Urca de Lima (1715) — Fort Pierce Inlet Bar", urca_target, urca_cmp),
+]:
+    pc = res.bidirectional.psychology_comparison
+    for idx, poly in enumerate(pc.get("off_contours_95") or []):
+        ext = np.asarray(poly[0])
+        ax.plot(ext[:, 0], ext[:, 1], "--", color="#1f77b4", lw=1.8, label="95% HPD — Pure Physics (Off)" if idx == 0 else None)
+    for idx, poly in enumerate(res.bidirectional.kde_closure.contour_95_polygons or []):
+        ext = np.asarray(poly[0])
+        ax.plot(ext[:, 0], ext[:, 1], "-", color="#d62728", lw=2.2, label="95% HPD — Captain Psychology (On)" if idx == 0 else None)
+        ax.fill(ext[:, 0], ext[:, 1], color="#d62728", alpha=0.12)
+
+    ax.scatter([tgt.lkp_lon], [tgt.lkp_lat], marker="^", s=95, color="#444444", zorder=5, label="Archival LKP")
+    ax.scatter([pc["off_map_lon"]], [pc["off_map_lat"]], marker="o", s=85, color="#1f77b4", zorder=6, label=f"Physics MAP ({pc['off_err_km']:.2f} km err)")
+    ax.scatter([pc["on_map_lon"]], [pc["on_map_lat"]], marker="D", s=85, color="#d62728", zorder=7, label=f"Psych MAP ({pc['on_err_km']:.2f} km err)")
+    ax.scatter([tgt.ground_truth_lon], [tgt.ground_truth_lat], marker="*", s=210, color="#ffd700", edgecolor="black", zorder=8, label="Confirmed Wreck Site")
+    ax.set_title(title)
+    ax.set_xlabel("Longitude (°E)")
+    ax.set_ylabel("Latitude (°N)")
+    ax.legend(fontsize=8, loc="best")
+plt.tight_layout()
+plt.show()
+"""),
+        _md(r"""
+## 4. Controlled 11-Wreck Out-of-Sample Accuracy Ablation: Does Psychology Help or Degrade Accuracy?
+
+To test objectively whether adding human & captain psychology improves or degrades localization accuracy, I compare three seed-matched configurations across all **10 canonical historical benchmarks** plus ***Queen Anne's Revenge* (1718)**:
+
+1. **`Off` (Pure Physics Baseline)**: Ocean currents, winds, ERA5-Wave/IBTrACS waves, Stokes drift, CUDEM/CRM/reef bathymetry, and mechanical hull damage thresholds.
+2. **`Doctrine Only` (`Year` $\times$ `Flag` $\times$ `Service`, Neutral Captain)**: Institutional priors without captain-specific biographical traits ($\Delta\boldsymbol{\theta}_{\text{captain}} = \mathbf{0}$).
+3. **`Full Captain Persona` (`Doctrine` + `CaptainPersonaProfile`)**: Adds documented commander traits where historically attested (and zero deltas elsewhere).
+"""),
+        _code("""
+ablation_path = REPO_ROOT / "data/processed/experimental_psychology_ablation.json"
+if ablation_path.exists():
+    ablation = json.loads(ablation_path.read_text(encoding="utf-8"))
+else:
+    runner_off = HistoricalBenchmarkRunner(num_particles=120, dt_seconds=600.0, run_pinn_check=False, crew_psychology_mode="off")
+    runner_on = HistoricalBenchmarkRunner(num_particles=120, dt_seconds=600.0, run_pinn_check=False, crew_psychology_mode="on")
+    all_targets = {**EXPANDED_HISTORICAL_BENCHMARKS, "queen_annes_revenge": qar_target}
+    cases_out = {}
+    for k, tgt in all_targets.items():
+        r_off = runner_off.run_case(tgt, rng_seed=42)
+        doc_cfg = CrewPsychologyConfig.build(mode="on", year=tgt.year, vessel_name=tgt.name, description=tgt.description, captain_persona=NEUTRAL_CAPTAIN_PERSONA)
+        r_doc = runner_on.run_case(replace(tgt, psychology_config=doc_cfg), rng_seed=42)
+        cap_cfg = tgt.psychology_config or CrewPsychologyConfig.build(mode="on", year=tgt.year, vessel_name=tgt.name, description=tgt.description)
+        r_cap = runner_on.run_case(replace(tgt, psychology_config=replace(cap_cfg, mode="on")), rng_seed=42)
+        cases_out[k] = {
+            "name": tgt.name,
+            "year": tgt.year,
+            "off_err_km": round(r_off.metrics.centroid_error_km, 2),
+            "doctrine_err_km": round(r_doc.metrics.centroid_error_km, 2),
+            "captain_err_km": round(r_cap.metrics.centroid_error_km, 2),
+            "delta_captain_vs_off_km": round(r_cap.metrics.centroid_error_km - r_off.metrics.centroid_error_km, 2),
+            "off_in_95": bool(r_off.metrics.contained_in_95_pct),
+            "captain_in_95": bool(r_cap.metrics.contained_in_95_pct),
+            "psychology_summary": r_cap.bidirectional.psychology_summary or {},
+        }
+    ablation = {"cases": cases_out}
+
+ab_rows = []
+for k, v in ablation["cases"].items():
+    ps = v.get("psychology_summary") or {}
+    acts = ps.get("action_share_pct") or {}
+    top_act = next(iter(acts.items()), ("none", 0.0))
+    ab_rows.append({
+        "Case": v["name"],
+        "Year": v["year"],
+        "Pure Physics (km)": v["off_err_km"],
+        "Era+Flag Doctrine (km)": v["doctrine_err_km"],
+        "Captain Persona (km)": v["captain_err_km"],
+        "Delta vs Physics (km)": v["delta_captain_vs_off_km"],
+        "95% HPD (Off -> Psych)": f"{v['off_in_95']} -> {v['captain_in_95']}",
+        "Commander Profile": ps.get("captain_name", "Neutral"),
+        "Dominant Action": f"{top_act[0]} ({top_act[1]}%)",
+    })
+
+ab_df = pd.DataFrame(ab_rows)
+display(ab_df)
+
+print(f"Mean Error (All 11 Wrecks) : Pure Physics = {ab_df['Pure Physics (km)'].mean():.2f} km | Doctrine = {ab_df['Era+Flag Doctrine (km)'].mean():.2f} km | Captain Persona = {ab_df['Captain Persona (km)'].mean():.2f} km")
+print(f"Median Error (All 11 Wrecks): Pure Physics = {ab_df['Pure Physics (km)'].median():.2f} km | Doctrine = {ab_df['Era+Flag Doctrine (km)'].median():.2f} km | Captain Persona = {ab_df['Captain Persona (km)'].median():.2f} km")
+
+fig, ax = plt.subplots(figsize=(13, 5.5))
+x = np.arange(len(ab_df))
+w = 0.27
+ax.bar(x - w, ab_df["Pure Physics (km)"], width=w, label="Pass 1: Pure Physics (Off)", color="#4c78a8")
+ax.bar(x, ab_df["Era+Flag Doctrine (km)"], width=w, label="Pass 2a: Era + Flag Doctrine", color="#f58518")
+ax.bar(x + w, ab_df["Captain Persona (km)"], width=w, label="Pass 2b: Full Captain Persona", color="#e45756")
+ax.set_xticks(x)
+ax.set_xticklabels([f"{r['Case'][:18]} ({r['Year']})" for _, r in ab_df.iterrows()], rotation=28, ha="right", fontsize=8.5)
+ax.set_ylabel("MAP Peak Localization Error (km)")
+ax.set_title("Experimental Ablation: Pure Physics vs. Era/Flag Doctrine vs. Captain Persona (Matched Seeds)")
+ax.legend()
+plt.tight_layout()
+plt.show()
+"""),
+    ]
+    _write_nb(cells, nb_dir / "07_experimental_crew_psychology.ipynb")
+
+
 def main() -> None:
+    p = argparse.ArgumentParser(description="Generate analysis and experimental Jupyter notebooks.")
+    p.add_argument("--only", type=str, default=None, help="Optional notebook number filter, e.g. '07'.")
+    args = p.parse_args()
+
     nb_dir = Path("notebooks")
-    build_nb01(nb_dir)
-    build_nb02(nb_dir)
-    build_nb03(nb_dir)
-    build_nb04(nb_dir)
-    build_nb05(nb_dir)
-    build_nb06(nb_dir)
+    builders = [
+        ("01", build_nb01),
+        ("02", build_nb02),
+        ("03", build_nb03),
+        ("04", build_nb04),
+        ("05", build_nb05),
+        ("06", build_nb06),
+        ("07", build_nb07),
+    ]
+    for code_id, fn in builders:
+        if args.only is None or args.only.strip() == code_id:
+            fn(nb_dir)
 
 
 if __name__ == "__main__":

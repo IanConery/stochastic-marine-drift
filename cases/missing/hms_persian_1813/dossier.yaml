@@ -1,0 +1,59 @@
+case_id: hms_persian_1813
+vessel_name: HMS Persian (1809 Brig-Sloop)
+year: 1813
+loss_date_iso: '1813-06-16'
+is_missing_target: true
+description: >-
+  18-gun Royal Navy Cruizer-class brig-sloop (388 tons bm, Commander Charles
+  Bertram) that struck the Silver Cays (Silver Bank) north of Hispaniola on
+  June 16, 1813 under an uncharted southerly current, briefly refloated after
+  jettisoning guns, and foundered off the bank margin; all 120 crew escaped in
+  boats, wreck never located.
+sources:
+  - Royal Navy Court-Martial Record aboard HMS Goliath (October 1813)
+  - Rif Winfield (2008), British Warships in the Age of Sail 1793-1817, p. 300
+  - https://en.wikipedia.org/wiki/HMS_Persian_%281809%29
+source_citations:
+  - citation: Royal Navy Court-Martial (HMS Goliath, Iles des Saintes, October 1813); Gosset (1986) p. 89
+    credibility_tier: 1
+    weight: 1.6
+    notes: Attributes grounding on Silver Cays to a strong southerly set and chart latitude error; hull bilged and sank after refloating.
+  - citation: Winfield, R. (2008) British Warships in the Age of Sail 1793-1817, p. 300
+    credibility_tier: 1
+    weight: 1.2
+    notes: Documents 100 ft 2 in length overall (30.5 m), 30 ft 6 in beam (9.3 m), 16 x 32-pdr carronades + 2 x 6-pdr bow chasers.
+vessel:
+  length_m: 30.5
+  beam_m: 9.3
+  draft_m: 3.9
+  freeboard_m: 2.4
+  displacement_tonnes: 420.0
+  superstructure_or_rig_height_m: 23.0
+  rig_solidity: 0.23
+  hull_material: wood
+  is_modern: false
+  mast_count: 2
+  rig_type: square
+  cargo_density_class: standard_mixed
+lkp:
+  lat: 20.58
+  lon: -69.72
+  location_description: Silver Bank (Silver Cays) margin north of Hispaniola
+  anchor_type: lkp
+  credibility_tier: 2
+  provenance_type: admiralty_court_martial_log
+  spatial_std_nmi: 6.5
+  temporal_std_hours: 3.0
+  naive_radius_nmi: 25.0
+  drift_duration_hours: 8.0
+  initial_damage_fraction: 0.40
+environment:
+  u10_wind_m_s: -6.67
+  v10_wind_m_s: 1.11
+  u_ocean_current_m_s: -0.12
+  v_ocean_current_m_s: -0.28
+  wave_height_hs_m: 2.1
+  wave_period_tp_s: 6.4
+  water_depth_m: 113.9
+  deep_current_u_m_s: -0.05
+  deep_current_v_m_s: -0.08

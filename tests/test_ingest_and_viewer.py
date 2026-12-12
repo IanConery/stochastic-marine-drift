@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from src.ingest.archival_intake import draft_dossier_from_name, draft_dossier_from_text
-from src.ingest.dossier import load_dossier, save_dossier
+from src.ingest.dossier import discover_dossiers, load_dossier, save_dossier
 from src.models.bidirectional_search import extract_hpd_contour_polygons
 from src.models.validation import HistoricalBenchmarkRunner
 from src.utils.map_viewer import render_search_map_html, serialize_case_for_map
@@ -19,8 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def test_all_curated_yaml_dossiers_validate_and_roundtrip(tmp_path: Path):
     """Every YAML dossier under cases/ must validate, convert to target, and roundtrip losslessly."""
-    missing_yamls = sorted((REPO_ROOT / "cases" / "missing").glob("*.yaml"))
-    bench_yamls = sorted((REPO_ROOT / "cases" / "benchmarks").glob("*.yaml"))
+    missing_yamls = discover_dossiers(REPO_ROOT / "cases" / "missing")
+    bench_yamls = discover_dossiers(REPO_ROOT / "cases" / "benchmarks")
     assert len(missing_yamls) >= 6
     assert len(bench_yamls) >= 2
 
@@ -31,7 +31,7 @@ def test_all_curated_yaml_dossiers_validate_and_roundtrip(tmp_path: Path):
         assert target.profile.above_water_windage_area_m2 > 0.0
         assert target.profile.below_water_lateral_area_m2 > 0.0
 
-        saved = save_dossier(dossier, tmp_path / yp.name)
+        saved = save_dossier(dossier, tmp_path / f"{dossier.case_id}.yaml")
         reloaded = load_dossier(saved)
         assert reloaded.case_id == dossier.case_id
         assert reloaded.lkp.lat == dossier.lkp.lat

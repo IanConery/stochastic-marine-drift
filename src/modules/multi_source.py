@@ -30,14 +30,16 @@ CARIBBEAN_LON_MAX = -55.0
 
 SOURCE_PRIORITY: Dict[str, int] = {
     "wikipedia": 0,
-    "wikidata": 1,
-    "osm": 2,
-    "noaa_awois": 3,
-    "noaa_enc": 4,
+    "boem_rov": 1,
+    "wikidata": 2,
+    "osm": 3,
+    "noaa_awois": 4,
+    "noaa_enc": 5,
 }
 
 DEPTH_SOURCE_PRIORITY: Dict[str, int] = {
     "archival": 0,
+    "boem_rov": 0,
     "noaa_awois": 1,
     "noaa_enc": 2,
     "osm": 3,
@@ -750,6 +752,45 @@ def parse_noaa_enc_records(
         "kept": len(kept),
     }
     return kept, stats
+
+
+def parse_boem_rov_records(raw_data: Any) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Parse BOEM & NOAA Okeanos Explorer deep-water archaeological ROV survey shipwrecks."""
+    raw_list = raw_data.get("records", raw_data) if isinstance(raw_data, dict) else (raw_data or [])
+    kept: List[Dict[str, Any]] = []
+    for rec in raw_list:
+        try:
+            la = float(rec["lat"])
+            lo = float(rec["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not in_caribbean_box(la, lo):
+            continue
+        name = str(rec.get("site_name") or rec.get("vessel_name") or "").strip()
+        depth_val = float(rec["water_depth_m"]) if rec.get("water_depth_m") is not None else None
+        kept.append({
+            "source": "boem_rov",
+            "source_id": f"boem:{rec.get('site_id') or normalize_vessel_name(name)}",
+            "vessel_name": name or None,
+            "norm_name": normalize_vessel_name(name),
+            "wreck_lat": round(la, 6),
+            "wreck_lon": round(lo, 6),
+            "loss_year": int(rec["estimated_year"]) if rec.get("estimated_year") else None,
+            "reported_depth_m": depth_val,
+            "reported_depth_source": "boem_rov" if depth_val is not None else None,
+            "noaa_wreck_category": "non_dangerous_wreck",
+            "noaa_water_level": "always_under_water",
+            "noaa_position_quality": "High",
+            "vessel_type_hint": "copper_sheathed_sailing_vessel" if rec.get("copper_sheathed") else "rov_surveyed_wreck",
+            "cause_of_loss": "foundered_deep",
+            "tonnage": None,
+            "enwiki_title": None,
+            "wikidata_qid": None,
+            "nationality": None,
+            "casualty_fate": "foundered_deep",
+            "macro_archetype": rec.get("macro_archetype"),
+        })
+    return kept, {"raw_total": len(raw_list), "kept": len(kept)}
 
 
 def parse_wikidata_records(raw_bindings: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:

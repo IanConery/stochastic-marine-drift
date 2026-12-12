@@ -24,6 +24,7 @@ from src.modules.extreme_event import (
     cyclone_eye_distance_and_rmw_km,
 )
 from src.modules.paleoclimate import adjust_paleo_bathymetry_depth
+from src.modules.roadstead_network import compute_tactical_seamanship_velocity
 from src.modules.stokes import compute_depth_averaged_stokes_drift
 from src.modules.tides import evaluate_tidal_state
 from src.modules.wind import perturb_wind_vector, step_ou_process, wind_speed_and_direction
@@ -318,6 +319,7 @@ class ForwardSimulationResult:
     profile: VesselProfile
     simulation_duration_hours: float
     dt_seconds: float
+    psychology_summary: Optional[Dict[str, Any]] = None
 
     @property
     def total_count(self) -> int:
@@ -368,6 +370,7 @@ class ForwardSimulationResult:
             "active_percentage": round(active_pct, 1),
             "mean_resting_lat": round(mean_resting_lat, 5) if mean_resting_lat is not None else None,
             "mean_resting_lon": round(mean_resting_lon, 5) if mean_resting_lon is not None else None,
+            "psychology": self.psychology_summary,
         }
 
     def to_geojson(self) -> Dict[str, Any]:
@@ -470,6 +473,7 @@ class ForwardDriftSimulator:
         enable_crew_behavior: bool = True,
         initial_damage_fraction: float = 0.0,
         rng_seed: Optional[int] = 42,
+        psychology_config: Optional[Any] = None,
     ) -> None:
         self.profile = profile
         self.prior = prior
@@ -479,6 +483,16 @@ class ForwardDriftSimulator:
         self.enable_crew_behavior = enable_crew_behavior
         self.initial_damage_fraction = max(0.0, min(0.90, float(initial_damage_fraction)))
         self.rng = np.random.default_rng(rng_seed)
+        self.psychology_config = psychology_config
+        self.psych_engine: Optional[Any] = None
+        if psychology_config is not None and getattr(psychology_config, "mode", "off") == "on":
+            from src.psychology.policy import CaptainPsychologyEngine
+
+            self.psych_engine = CaptainPsychologyEngine(
+                config=psychology_config,
+                profile=profile,
+                rng_seed=rng_seed,
+            )
 
     def _initialize_particles(
         self,
@@ -607,9 +621,9 @@ class ForwardDriftSimulator:
         if not self.enable_crew_behavior or particle.is_terminal:
             return
 
-        # 1. SAILING_DAMAGED -> HEAVED_TO: Triggered if wind > 20 m/s or wave > 4.5m
+        # 1. SAILING_DAMAGED -> HEAVED_TO: Triggered when storm winds (> 22.5 m/s) or seas (> 5.2 m) overwhelm steerage
         if particle.state == ParticleState.SAILING_DAMAGED:
-            if wind_speed > 20.0 or wave_height > 4.5:
+            if wind_speed > 22.5 or wave_height > 5.2:
                 particle.state = ParticleState.HEAVED_TO
 
         # 2. HEAVED_TO -> JETTISONING_CARGO: Water ingress exceeds pumps (stress > 45%)
@@ -633,6 +647,7 @@ class ForwardDriftSimulator:
         wave_height: float,
         local_depth_m: float,
         dt_step_s: float,
+        flood_multiplier: float = 1.0,
     ) -> None:
         """Advance progressive hull flooding, hurricane dismasting, and outer-shelf anchor dragging."""
         if particle.is_terminal:
@@ -642,7 +657,7 @@ class ForwardDriftSimulator:
 
         # 1. Progressive Flooding: water ingress shrinks freeboard & deepens keel draft after 35% stress
         if damage_frac > 0.35:
-            raw_flood = ((damage_frac - 0.35) / 0.65) ** 1.35
+            raw_flood = (((damage_frac - 0.35) / 0.65) ** 1.35) * float(flood_multiplier)
             if self.profile.cargo_density_class == "dense_bullion_ore":
                 raw_flood *= 1.15
             elif self.profile.cargo_density_class == "light_buoyant":
@@ -695,6 +710,7 @@ class ForwardDriftSimulator:
         syn_hs: Optional[float] = None,
         syn_tp: Optional[float] = None,
         syn_wave_dir: Optional[float] = None,
+        psych_tactical_override: Optional[Tuple[float, float]] = None,
     ) -> Tuple[float, float, float, float, float]:
         """Compute total surface velocity (vx, vy), local (hs, tp), and tide height at (lat, lon, t)."""
         wind_speed = math.hypot(u_wind_pert, v_wind_pert)
@@ -741,8 +757,29 @@ class ForwardDriftSimulator:
         )
 
         u_leeway, v_leeway = self._compute_leeway_vector(u_wind_pert, v_wind_pert, particle)
-        vx_tot = u_curr + u_stokes + u_leeway
-        vy_tot = v_curr + v_stokes + v_leeway
+        u_tactical = 0.0
+        v_tactical = 0.0
+        if psych_tactical_override is not None:
+            u_tactical, v_tactical = psych_tactical_override
+        elif (
+            self.enable_crew_behavior
+            and particle.state == ParticleState.SAILING_DAMAGED
+            and not particle.is_dismasted
+            and not particle.is_dragging_anchor
+        ):
+            dmg_frac = min(1.0, max(0.0, particle.cumulative_stress / max(1.0, particle.stress_threshold)))
+            depth_fn = env.sample_water_depth if env.bathymetry_source is not None else None
+            u_tactical, v_tactical = compute_tactical_seamanship_velocity(
+                lat=lat,
+                lon=lon,
+                u_wind=u_wind_pert,
+                v_wind=v_wind_pert,
+                profile=self.profile,
+                damage_fraction=dmg_frac,
+                depth_sampler=depth_fn,
+            )
+        vx_tot = u_curr + u_stokes + u_leeway + u_tactical
+        vy_tot = v_curr + v_stokes + v_leeway + v_tactical
         if particle.is_dragging_anchor:
             vx_tot *= 0.32
             vy_tot *= 0.32
@@ -834,6 +871,30 @@ class ForwardDriftSimulator:
                 if self.rng.random() < (1.0 - math.exp(-jibe_rate * dt_step)):
                     p.jibe_sign *= -1
 
+                # 2b. Optional Experimental Human & Captain Psychology Evaluation (isolated psych_rng stream)
+                psych_tac_override: Optional[Tuple[float, float]] = None
+                psych_flood_mult = 1.0
+                if self.psych_engine is not None and self.enable_crew_behavior:
+                    u_geo_p, v_geo_p = env.sample_ocean_current(p.lat, p.lon, meander_shift_km=p.meander_shift_km)
+                    hs_est_p = syn_hs if syn_hs is not None else env.wave_height_hs_m
+                    if env.active_cyclone is not None and wind_speed > 15.0:
+                        hs_est_p = max(hs_est_p, min(14.5, 0.22 * wind_speed))
+                    loc_d_p = max(0.0, float(env.sample_water_depth(p.lat, p.lon)))
+                    p_mod = self.psych_engine.step_particle_psychology(
+                        particle=p,
+                        dt_seconds=dt_step,
+                        elapsed_hours=t_h,
+                        u_wind=u_wind_pert,
+                        v_wind=v_wind_pert,
+                        u_curr=u_geo_p,
+                        v_curr=v_geo_p,
+                        wave_height_hs_m=hs_est_p,
+                        true_local_depth_m=loc_d_p,
+                        depth_sampler=env.sample_water_depth if env.bathymetry_source is not None else None,
+                    )
+                    psych_tac_override = (p_mod["u_tactical"], p_mod["v_tactical"])
+                    psych_flood_mult = p_mod["flood_mult"]
+
                 # 3. RK2 (Midpoint) Spatial Step
                 vx1, vy1, hs, tp, tide_h = self._evaluate_surface_velocity(
                     p.lat,
@@ -847,6 +908,7 @@ class ForwardDriftSimulator:
                     syn_hs=syn_hs,
                     syn_tp=syn_tp,
                     syn_wave_dir=syn_wdir,
+                    psych_tactical_override=psych_tac_override,
                 )
                 mid_dlat, mid_dlon = meters_to_lat_lon_offsets(
                     0.5 * vx1 * dt_step, 0.5 * vy1 * dt_step, p.lat
@@ -889,6 +951,7 @@ class ForwardDriftSimulator:
                     syn_hs=syn_hs_m,
                     syn_tp=syn_tp_m,
                     syn_wave_dir=syn_wdir_m,
+                    psych_tactical_override=psych_tac_override,
                 )
                 hs, tp, tide_h = hs_mid, tp_mid, tide_h_mid
                 cross_sea_deg = max(cross_sea_deg, cross_mid_deg)
@@ -927,12 +990,12 @@ class ForwardDriftSimulator:
                             p.lat, p.lon = chk_lat, chk_lon
                         p.trajectory.append((current_t + frac * dt_step, p.lat, p.lon))
                         p.state = ParticleState.GROUNDED_ON_REEF
-                        p.terminal_info = {
+                        p.terminal_info.update({
                             "cause": ge.cause if ge.is_grounded else "vector_coastline_grounding",
                             "water_depth_m": ge.water_depth_m,
                             "effective_depth_m": ge.effective_depth_m,
                             "time_hours": round((current_t + frac * dt_step) / 3600.0, 2),
-                        }
+                        })
                         break
 
                 if p.state == ParticleState.GROUNDED_ON_REEF:
@@ -954,9 +1017,15 @@ class ForwardDriftSimulator:
                 ) * self.profile.structural_fatigue_rate * cross_sea_mult * free_surface_mult
 
                 p.cumulative_stress += stress_rate * (dt_step / 3600.0)
-                self._update_crew_state_machine(p, wind_speed, hs, current_t)
+                if self.psych_engine is None:
+                    self._update_crew_state_machine(p, wind_speed, hs, current_t)
                 self._update_flooding_dismasting_and_anchor(
-                    p, wind_speed, hs, grounding_event.water_depth_m, dt_step
+                    p,
+                    wind_speed,
+                    hs,
+                    grounding_event.water_depth_m,
+                    dt_step,
+                    flood_multiplier=psych_flood_mult,
                 )
 
                 # 6. Foundering Check: Dynamic Survival Model gated by progressive hull flooding & cargo buoyancy
@@ -1094,9 +1163,11 @@ class ForwardDriftSimulator:
                     })
                     continue
 
+        psych_summary = self.psych_engine.summarize_ensemble() if self.psych_engine is not None else None
         return ForwardSimulationResult(
             particles=particles,
             profile=self.profile,
             simulation_duration_hours=total_hours,
             dt_seconds=self.dt_seconds,
+            psychology_summary=psych_summary,
         )

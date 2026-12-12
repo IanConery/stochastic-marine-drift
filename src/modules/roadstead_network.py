@@ -4,10 +4,13 @@ import argparse
 from dataclasses import dataclass, field
 import json
 import logging
+import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.utils.geo import haversine_distance_m
+from src.modules.data_loaders import REPO_ROOT
+from src.profiles.vessel_class import RigType, VesselProfile
+from src.utils.geo import haversine_bearing_deg, haversine_distance_m, meters_to_lat_lon_offsets
 
 logger = logging.getLogger(__name__)
 
@@ -484,6 +487,137 @@ class RoadsteadNetworkBuilder:
         with open(output_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         logger.info(f"Summary markdown written to {output_path}")
+
+
+_SHELTER_NODES_CACHE: Optional[Tuple[RoadsteadNode, ...]] = None
+
+
+def get_shelter_roadsteads(
+    geojson_path: Optional[Path] = None,
+) -> Tuple[RoadsteadNode, ...]:
+    """Load and cache historical Caribbean/Western Atlantic hurricane roadsteads and sheltered ports."""
+    global _SHELTER_NODES_CACHE
+    if geojson_path is None and _SHELTER_NODES_CACHE is not None:
+        return _SHELTER_NODES_CACHE
+
+    resolved_path = geojson_path or (REPO_ROOT / "data" / "networks" / "caribbean_convoy_routes.geojson")
+    nodes_dict: Dict[str, RoadsteadNode] = {}
+    if resolved_path.exists():
+        loaded_nodes, _ = RoadsteadNetworkBuilder.load_base_network(resolved_path)
+        nodes_dict.update(loaded_nodes)
+    for exp_node in RoadsteadNetworkBuilder.EXPANSION_NODES:
+        if exp_node.node_id not in nodes_dict:
+            nodes_dict[exp_node.node_id] = exp_node
+
+    shelters = tuple(
+        n
+        for n in nodes_dict.values()
+        if n.node_type in ("port", "roadstead", "submerged_port") and n.node_id != "bermuda_approach"
+    )
+    if geojson_path is None:
+        _SHELTER_NODES_CACHE = shelters
+    return shelters
+
+
+def compute_tactical_seamanship_velocity(
+    lat: float,
+    lon: float,
+    u_wind: float,
+    v_wind: float,
+    profile: VesselProfile,
+    damage_fraction: float = 0.0,
+    depth_sampler: Optional[Callable[[float, float], float]] = None,
+    shelter_nodes: Optional[Tuple[RoadsteadNode, ...]] = None,
+) -> Tuple[float, float]:
+    """Compute pre-derelict tactical steering velocity (lee-shore clawing-off or roadstead refuge).
+
+    Active only while crew still retains partial steerage (`SAILING_DAMAGED`, undismasted).
+    1. Lee-shore clawing-off: When bathymetry 6 km downwind shoals sharply toward grounding depth,
+       the crew tacks/reaches across the wind toward the deeper flank (angled slightly upwind for
+       fore-and-aft or powered hulls, beam-reach for square-riggers).
+    2. Downwind roadstead seeking: Otherwise, if a known historical harbor or hurricane roadstead
+       lies within ~45 nmi (83 km) inside the vessel's achievable downwind/broad-reach sailing arc,
+       adds a modest steered heading adjustment toward that shelter.
+    """
+    wspd = math.hypot(u_wind, v_wind)
+    dmg = min(1.0, max(0.0, float(damage_fraction)))
+    steer_cap = max(0.0, 1.0 - 0.65 * dmg)
+    if steer_cap <= 0.05 or wspd < 2.5:
+        return 0.0, 0.0
+
+    # Unit downwind vector (direction wind is blowing TOWARD: u_East, v_North)
+    ux_dw = u_wind / wspd
+    uy_dw = v_wind / wspd
+
+    # Rig-specific pointing capability and jury-rigged storm headway (m/s)
+    if profile.rig_type == RigType.UNMASTED_POWER or profile.is_modern:
+        base_speed_ms = 0.90
+        upwind_claw_rad = math.radians(18.0)
+        max_shelter_angle_deg = 125.0
+    elif profile.rig_type == RigType.FORE_AND_AFT:
+        base_speed_ms = 0.72
+        upwind_claw_rad = math.radians(14.0)
+        max_shelter_angle_deg = 105.0
+    else:
+        # Square-rigged colonial vessel under close-reefed storm canvas
+        base_speed_ms = 0.54
+        upwind_claw_rad = math.radians(4.0)
+        max_shelter_angle_deg = 85.0
+
+    # 1. Lee-Shore Avoidance / Clawing-Off Check (6 km downwind probe)
+    if depth_sampler is not None:
+        local_d = float(depth_sampler(lat, lon))
+        probe_m = 6000.0
+        dlat_dw, dlon_dw = meters_to_lat_lon_offsets(ux_dw * probe_m, uy_dw * probe_m, lat)
+        dw_d = float(depth_sampler(lat + dlat_dw, lon + dlon_dw))
+        shoal_thresh = max(6.0, 2.2 * profile.draft_meters)
+        if local_d > profile.draft_meters and dw_d < shoal_thresh and dw_d < 0.80 * local_d:
+            # Compare port-crosswind (-uy_dw, ux_dw) vs starboard-crosswind (uy_dw, -ux_dw) depths
+            lx, ly = -uy_dw, ux_dw
+            rx, ry = uy_dw, -ux_dw
+            dlat_l, dlon_l = meters_to_lat_lon_offsets(lx * probe_m, ly * probe_m, lat)
+            dlat_r, dlon_r = meters_to_lat_lon_offsets(rx * probe_m, ry * probe_m, lat)
+            d_left = float(depth_sampler(lat + dlat_l, lon + dlon_l))
+            d_right = float(depth_sampler(lat + dlat_r, lon + dlon_r))
+            cx, cy = (lx, ly) if d_left >= d_right else (rx, ry)
+            # Combine crosswind escape with rig-limited windward claw component (-ux_dw, -uy_dw)
+            dir_x = cx * math.cos(upwind_claw_rad) - ux_dw * math.sin(upwind_claw_rad)
+            dir_y = cy * math.cos(upwind_claw_rad) - uy_dw * math.sin(upwind_claw_rad)
+            v_claw = base_speed_ms * steer_cap
+            return v_claw * dir_x, v_claw * dir_y
+
+    # 2. Downwind Hurricane Roadstead / Harbor Refuge Seeking
+    nodes = shelter_nodes if shelter_nodes is not None else get_shelter_roadsteads()
+    downwind_bearing_deg = (math.degrees(math.atan2(ux_dw, uy_dw)) + 360.0) % 360.0
+    best_score = 0.0
+    best_vec: Tuple[float, float] = (0.0, 0.0)
+
+    for node in nodes:
+        if abs(node.latitude - lat) > 0.90 or abs(node.longitude - lon) > 0.95:
+            continue
+        dist_km = haversine_distance_m(lat, lon, node.latitude, node.longitude) / 1000.0
+        if dist_km < 3.5 or dist_km > 83.0:
+            continue
+        brg = haversine_bearing_deg(lat, lon, node.latitude, node.longitude)
+        ang_diff = abs(((brg - downwind_bearing_deg + 180.0) % 360.0) - 180.0)
+        if ang_diff > max_shelter_angle_deg:
+            continue
+        if depth_sampler is not None:
+            mid_lat = 0.5 * (lat + node.latitude)
+            mid_lon = 0.5 * (lon + node.longitude)
+            if float(depth_sampler(mid_lat, mid_lon)) <= 1.25 * profile.draft_meters:
+                continue
+        proximity_w = 1.0 - (dist_km / 88.0)
+        angle_w = math.cos(math.radians(0.5 * ang_diff))
+        hold_bonus = 1.12 if node.holding_quality == "excellent" else 1.0
+        score = proximity_w * angle_w * hold_bonus
+        if score > best_score:
+            best_score = score
+            brg_rad = math.radians(brg)
+            v_refuge = (0.72 * base_speed_ms) * steer_cap * min(1.0, 0.55 + 0.65 * score)
+            best_vec = (v_refuge * math.sin(brg_rad), v_refuge * math.cos(brg_rad))
+
+    return best_vec
 
 
 if __name__ == "__main__":

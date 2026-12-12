@@ -8,9 +8,11 @@ Connects:
   5. Automatic NOAA ETOPO bathymetry & AOML monthly current lookup
 """
 
+import json
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional
+import unicodedata
 import urllib.parse
 
 import pandas as pd
@@ -21,6 +23,7 @@ from src.ingest.dossier import (
     EnvironmentSpec,
     GroundTruthSpec,
     LKPSpec,
+    SourceCitationSpec,
     VesselDimensionsSpec,
     WreckCaseDossier,
 )
@@ -41,6 +44,7 @@ from src.modules.gazetteer import geocode_archival_location
 from src.modules.reanalysis import HistoricalReanalysisProvider
 
 DEFAULT_CLEAN_WIKI_CSV = "data/processed/clean_shipwrecks.csv"
+DEFAULT_AGI_COLONIAL_JSON = "data/raw/external/agi_colonial_shipwrecks.json"
 
 _ARCHETYPE_DEFAULTS: Dict[str, Dict[str, Any]] = {
     "1_mast_fore_aft": {
@@ -77,7 +81,8 @@ _ARCHETYPE_DEFAULTS: Dict[str, Dict[str, Any]] = {
 
 
 def _slugify(text: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    ascii_text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "_", ascii_text.lower()).strip("_")
     return slug[:48] or "historical_wreck"
 
 
@@ -119,8 +124,10 @@ def _auto_fill_environment(
     depth_m = 80.0
     et_path = resolve_best_bathymetry_path(DEFAULT_ETOPO_PATH)
     if et_path.exists():
-        grid = load_etopo_bathymetry(et_path)
-        depth_m = max(5.0, float(grid.sample_depth_bilinear(lat, lon)))
+        from src.modules.coastal_bathymetry import attach_coastal_crm_tiles
+
+        grid = attach_coastal_crm_tiles(load_etopo_bathymetry(et_path))
+        depth_m = max(3.0, float(grid.sample_depth_bilinear(lat, lon)))
 
     resolved_month = month if month is not None else _parse_month_from_iso(loss_date_iso)
     u_curr, v_curr = 0.20, 0.10
@@ -162,15 +169,97 @@ def _auto_fill_environment(
 def draft_dossier_from_name(
     vessel_name: str,
     clean_csv: str | Path = DEFAULT_CLEAN_WIKI_CSV,
+    agi_json: str | Path = DEFAULT_AGI_COLONIAL_JSON,
     allow_reanalysis_network: bool = True,
 ) -> WreckCaseDossier:
-    """Look up a vessel in the cleaned historical corpus and draft an auditable YAML dossier."""
+    """Look up a vessel in the cleaned historical corpus or public AGI colonial registry and draft a YAML dossier."""
+    q = vessel_name.strip().lower()
+
+    # 1. Check digitized Archivo General de Indias (AGI / PARES) colonial loss registry first for exact/substring hits
+    agi_path = resolve_data_path(agi_json)
+    if agi_path.exists():
+        agi_payload = json.loads(agi_path.read_text(encoding="utf-8"))
+        agi_recs = agi_payload.get("records", [])
+        agi_hit = next(
+            (
+                r
+                for r in agi_recs
+                if str(r.get("vessel_name", "")).lower() == q or str(r.get("case_id", "")).lower() == q
+            ),
+            None,
+        )
+        if agi_hit is None:
+            agi_hit = next(
+                (
+                    r
+                    for r in agi_recs
+                    if q in str(r.get("vessel_name", "")).lower() or q in str(r.get("case_id", "")).lower()
+                ),
+                None,
+            )
+        if agi_hit is not None:
+            year = int(agi_hit["loss_year"])
+            arch = str(agi_hit.get("macro_archetype") or "3_mast_square")
+            base_spec = _ARCHETYPE_DEFAULTS.get(arch, _ARCHETYPE_DEFAULTS["3_mast_square"])
+            scaled = _scale_dimensions_by_tonnage(base_spec, agi_hit.get("tonnage"))
+            scaled["cargo_density_class"] = str(agi_hit.get("cargo_density_class") or "standard_mixed")
+            lat = float(agi_hit["lkp_lat"])
+            lon = float(agi_hit["lkp_lon"])
+            tier = int(agi_hit.get("credibility_tier", 2))
+            std_nmi = 4.5 if tier == 1 else (7.5 if tier == 2 else 14.0)
+            loss_date_iso = str(agi_hit.get("loss_date_iso") or f"{year}-09-15")
+            cause = str(agi_hit.get("cause_of_loss") or "hurricane")
+            env = _auto_fill_environment(
+                lat,
+                lon,
+                cause=cause,
+                month=_parse_month_from_iso(loss_date_iso),
+                loss_date_iso=loss_date_iso,
+                allow_reanalysis_network=allow_reanalysis_network,
+            )
+            cite = str(agi_hit.get("agi_citation") or "Archivo General de Indias (PARES)")
+            gt = None
+            if not agi_hit.get("is_missing_target", True) and agi_hit.get("wreck_lat") is not None:
+                gt = GroundTruthSpec(lat=float(agi_hit["wreck_lat"]), lon=float(agi_hit["wreck_lon"]))
+            return WreckCaseDossier(
+                case_id=str(agi_hit.get("case_id") or f"{_slugify(agi_hit['vessel_name'])}_{year}"),
+                vessel_name=str(agi_hit["vessel_name"]),
+                year=year,
+                loss_date_iso=loss_date_iso,
+                is_missing_target=bool(agi_hit.get("is_missing_target", True)),
+                description=str(agi_hit.get("notes") or f"Colonial loss record for {agi_hit['vessel_name']}."),
+                sources=[cite],
+                source_citations=[
+                    SourceCitationSpec(
+                        citation=cite,
+                        credibility_tier=tier,  # type: ignore[arg-type]
+                        weight=1.0,
+                        notes=str(agi_hit.get("lkp_description") or ""),
+                    )
+                ],
+                vessel=VesselDimensionsSpec(**scaled),
+                lkp=LKPSpec(
+                    lat=round(lat, 5),
+                    lon=round(lon, 5),
+                    location_description=str(agi_hit.get("lkp_description") or "Carrera de Indias corridor"),
+                    anchor_type="lkp",
+                    credibility_tier=tier,  # type: ignore[arg-type]
+                    provenance_type="agi_pares_colonial_archive",
+                    spatial_std_nmi=std_nmi,
+                    temporal_std_hours=6.0 if tier <= 2 else 16.0,
+                    naive_radius_nmi=round(max(24.0, std_nmi * 4.0), 1),
+                    drift_duration_hours=8.0,
+                    initial_damage_fraction=0.30,
+                ),
+                environment=env,
+                ground_truth=gt,
+            )
+
     csv_path = resolve_data_path(clean_csv)
     if not csv_path.exists():
         raise FileNotFoundError(f"Cleaned vessel corpus not found: {csv_path}")
 
     df = pd.read_csv(csv_path)
-    q = vessel_name.strip().lower()
     exact = df[df["title"].fillna("").str.lower() == q]
     if exact.empty:
         exact = df[df["vessel_name"].fillna("").str.lower() == q]

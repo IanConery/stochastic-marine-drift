@@ -11,7 +11,7 @@ from shapely.geometry import box
 import torch
 
 from scripts import build_notebooks, mine_paired_wrecks
-from src.ingest.dossier import VesselDimensionsSpec, load_dossier
+from src.ingest.dossier import VesselDimensionsSpec, discover_dossiers, load_dossier
 from src.ingest.schemas import VesselExtractionRecord
 from src.models.backtrack import ReverseLagrangianBacktracker
 from src.models.drift_residual import DriftResidualCorrector
@@ -34,13 +34,13 @@ from src.profiles.vessel_class import RigType
 
 
 def test_canonical_yaml_cases_reconciled_with_paired_wrecks():
-    """All 10 benchmark + 6 missing YAML dossiers match validation registries and paired_found_wrecks."""
-    bench_yamls = sorted((REPO_ROOT / "cases" / "benchmarks").glob("*.yaml"))
-    missing_yamls = sorted((REPO_ROOT / "cases" / "missing").glob("*.yaml"))
+    """All 10 benchmark + 12 missing YAML dossiers match validation registries and paired_found_wrecks."""
+    bench_yamls = discover_dossiers(REPO_ROOT / "cases" / "benchmarks")
+    missing_yamls = discover_dossiers(REPO_ROOT / "cases" / "missing")
     assert len(bench_yamls) == 10
-    assert len(missing_yamls) == 6
+    assert len(missing_yamls) == 12
     assert len(EXPANDED_HISTORICAL_BENCHMARKS) == 10
-    assert len(MISSING_HISTORICAL_WRECKS) == 6
+    assert len(MISSING_HISTORICAL_WRECKS) == 12
 
     pairs_by_id = {w.wreck_id: w for w in load_paired_found_wrecks()}
     el_faro_yaml = load_dossier(REPO_ROOT / "cases" / "benchmarks" / "ss_el_faro_2015.yaml")

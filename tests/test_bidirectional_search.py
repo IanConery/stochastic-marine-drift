@@ -78,7 +78,14 @@ def test_real_ibtracs_resolution_and_genuine_seafloor_termination():
     # Shallow reef case must genuinely ground on real ETOPO1 and use real NOAA AOML currents when present
     atocha_res = runner.run_case(EXPANDED_HISTORICAL_BENCHMARKS["atocha"], rng_seed=42)
     assert atocha_res.bidirectional is not None
-    assert atocha_res.bidirectional.bathymetry_source_label in ("noaa_etopo1", "noaa_etopo2022_30s")
+    assert atocha_res.bidirectional.bathymetry_source_label in (
+        "noaa_etopo1",
+        "noaa_etopo2022_30s",
+        "noaa_crm_3s+noaa_etopo1",
+        "noaa_crm_3s+noaa_etopo2022_30s",
+        "noaa_cudem_10m+noaa_etopo1",
+        "noaa_cudem_10m+noaa_etopo2022_30s",
+    )
     if Path(DEFAULT_CURRENTS_PATH).exists():
         assert atocha_res.bidirectional.current_source_label == "noaa_aoml_gdp_m09"
     if Path(DEFAULT_FOUNDERING_MODEL_PATH).exists():
@@ -120,7 +127,7 @@ def test_expanded_cohort_and_missing_wrecks_end_to_end():
     assert report["mean_seafloor_termination_pct"] >= 70.0
 
     missing = runner.run_missing_wrecks(rng_seed=42)
-    assert len(missing) == len(MISSING_HISTORICAL_WRECKS) == 6
+    assert len(missing) == len(MISSING_HISTORICAL_WRECKS) == 12
     msq = missing["marine_sulphur_queen_1963"]
     assert msq.bidirectional is not None
     assert msq.bidirectional.kde_closure is not None

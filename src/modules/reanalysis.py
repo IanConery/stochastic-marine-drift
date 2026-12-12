@@ -1,9 +1,11 @@
 """Date-specific historical atmospheric & sea-state reanalysis provider with local disk caching.
 
-Resolves real historical 10 m wind vectors (u10, v10), surface pressure, and fetch-consistent
-sea state (Hs, Tp, wave direction) for any Caribbean/Western Atlantic coordinate and date:
-  - 1940–present : Open-Meteo ERA5 Historical Archive (hourly 0.25° ERA5 reanalysis, no API key)
-  - 1836–1939    : NOAA/CIRES/DOE 20th Century Reanalysis v3 (20CRv3 daily 1° OPeNDAP, no API key)
+Resolves real historical 10 m wind vectors (u10, v10), surface pressure, and directional sea state
+(Hs, Tp, wave direction, surface Stokes drift) for any Caribbean/Western Atlantic coordinate and date:
+  - 1950–present : Open-Meteo ERA5 + ECMWF ERA5-Wave directional swell/Stokes reanalysis
+  - 1940–1949    : Open-Meteo ERA5 Historical Archive (hourly 0.25° ERA5 reanalysis)
+  - 1836–1939    : NOAA/CIRES/DOE 20th Century Reanalysis v3 + NOAA ICOADS shipboard logbooks
+  - 1800–1835    : NOAA ICOADS digitized shipboard weather logbooks (uwnd, vwnd, wspd, slp)
 
 All fetched lookups are persisted to ``data/raw/reanalysis/historical_forcing_cache.json`` so
 subsequent simulation, calibration, and test runs execute deterministically offline.
@@ -20,10 +22,13 @@ import numpy as np
 import requests
 
 from src.modules.data_loaders import resolve_data_path
+from src.modules.icoads import load_icoads_shipboard_grid
+from src.modules.stokes import compute_stokes_drift_vector
 
 DEFAULT_REANALYSIS_CACHE_PATH = "data/raw/reanalysis/historical_forcing_cache.json"
 DEFAULT_SUBDAILY_CACHE_PATH = "data/raw/reanalysis/subdaily_wind_wave_cache.json"
 OPEN_METEO_ERA5_URL = "https://archive-api.open-meteo.com/v1/archive"
+OPEN_METEO_MARINE_ERA5_URL = "https://marine-api.open-meteo.com/v1/marine"
 NOAA_20CRV3_BASE = "https://psl.noaa.gov/thredds/dodsC/Datasets/20thC_ReanV3/Dailies/10mSI"
 NOAA_20CRV3_3HOURLY_BASE = "https://psl.noaa.gov/thredds/dodsC/Datasets/20thC_ReanV3/10mSI"
 
@@ -43,6 +48,16 @@ class HistoricalForcingSnapshot:
     wave_height_hs_m: float
     wave_period_tp_s: float
     wave_direction_to_deg: float
+
+    @property
+    def surface_stokes_vector_m_s(self) -> Tuple[float, float]:
+        """Compute deep-water surface Stokes drift vector (u_east, v_north) in m/s."""
+        return compute_stokes_drift_vector(
+            wave_height_m=max(0.0, self.wave_height_hs_m),
+            peak_period_s=max(2.0, self.wave_period_tp_s),
+            wave_direction_deg=self.wave_direction_to_deg,
+            direction_convention="to",
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -387,10 +402,58 @@ class HistoricalReanalysisProvider:
             encoding="utf-8",
         )
 
+    def _fetch_era5_wave_hourly_map(
+        self,
+        lat: float,
+        lon: float,
+        start_date: dt.date,
+        end_date: dt.date,
+    ) -> Dict[str, Tuple[float, float, float]]:
+        """Query ECMWF ERA5-Ocean / ERA5-Wave archive (1950-present) for directional swell & period.
+
+        Converts meteorological wave_direction (FROM which waves arrive) to oceanographic propagation
+        azimuth ``wave_direction_to_deg`` = (dir_from + 180) % 360.
+        """
+        if start_date.year < 1950:
+            return {}
+        try:
+            resp = requests.get(
+                OPEN_METEO_MARINE_ERA5_URL,
+                params={
+                    "latitude": round(lat, 4),
+                    "longitude": round(lon, 4),
+                    "start_date": start_date.isoformat(),
+                    "end_date": end_date.isoformat(),
+                    "models": "era5_ocean",
+                    "cell_selection": "sea",
+                    "hourly": "wave_height,wave_direction,wave_period",
+                    "timezone": "UTC",
+                },
+                timeout=self.timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return {}
+            hourly = resp.json().get("hourly", {})
+            times = hourly.get("time") or []
+            wh_list = hourly.get("wave_height") or []
+            wd_list = hourly.get("wave_direction") or []
+            wp_list = hourly.get("wave_period") or []
+            out: Dict[str, Tuple[float, float, float]] = {}
+            for t_str, wh, wd, wp in zip(times, wh_list, wd_list, wp_list, strict=False):
+                if wh is None or wd is None:
+                    continue
+                hs_val = max(0.10, float(wh))
+                tp_val = max(2.5, float(wp)) if wp is not None else max(3.5, 4.4 * (hs_val ** 0.42))
+                dir_to = (float(wd) + 180.0) % 360.0
+                out[str(t_str)] = (round(hs_val, 2), round(tp_val, 2), round(dir_to, 1))
+            return out
+        except Exception:
+            return {}
+
     def _fetch_era5_open_meteo(
         self, lat: float, lon: float, target_date: dt.date, target_hour: Optional[int], date_iso: str
     ) -> Optional[HistoricalForcingSnapshot]:
-        """Query Open-Meteo ERA5 archive (1940-present, hourly 10 m wind & MSLP)."""
+        """Query Open-Meteo ERA5 archive (1940-present wind/MSLP + 1950-present ERA5-Wave directional swell)."""
         d_str = target_date.isoformat()
         try:
             resp = requests.get(
@@ -409,6 +472,7 @@ class HistoricalReanalysisProvider:
             if resp.status_code != 200:
                 return None
             hourly = resp.json().get("hourly", {})
+            times = hourly.get("time") or []
             speeds = hourly.get("wind_speed_10m") or []
             dirs = hourly.get("wind_direction_10m") or []
             press = hourly.get("pressure_msl") or []
@@ -423,7 +487,7 @@ class HistoricalReanalysisProvider:
             else:
                 idx_range = range(len(speeds))
 
-            u_vals, v_vals, spd_vals, p_vals = [], [], [], []
+            u_vals, v_vals, spd_vals, p_vals, sel_times = [], [], [], [], []
             for i in idx_range:
                 if speeds[i] is None or dirs[i] is None:
                     continue
@@ -432,6 +496,8 @@ class HistoricalReanalysisProvider:
                 u_vals.append(ui)
                 v_vals.append(vi)
                 spd_vals.append(sp_i)
+                if i < len(times):
+                    sel_times.append(str(times[i]))
                 if i < len(press) and press[i] is not None:
                     p_vals.append(float(press[i]))
 
@@ -455,12 +521,31 @@ class HistoricalReanalysisProvider:
                     u10 = u_pk * (target_mag / pk_mag)
                     v10 = v_pk * (target_mag / pk_mag)
                     vec_spd = math.hypot(u10, v10)
+                if sel_times:
+                    sel_times = sel_times[w_lo:w_hi]
 
             wspd = max(vec_spd, scalar_spd)
             p_hpa = float(np.mean(p_vals)) if p_vals else 1013.25
-            hs, tp, wdir = _derive_wind_sea_state(u10, v10, scalar_wind_speed_ms=wspd)
+
+            # Prefer true ECMWF ERA5-Wave directional swell/Stokes state when available (1950+)
+            wave_map = self._fetch_era5_wave_hourly_map(lat, lon, target_date, target_date)
+            matched_waves = [wave_map[t] for t in sel_times if t in wave_map] or list(wave_map.values())
+            if matched_waves:
+                # RMS wave-energy Hs and energy-weighted Tp & propagation direction
+                e_weights = [max(0.01, w[0] ** 2) for w in matched_waves]
+                e_sum = sum(e_weights)
+                hs = round(math.sqrt(sum(e_weights) / len(e_weights)), 2)
+                tp = round(sum(ew * w[1] for ew, w in zip(e_weights, matched_waves)) / e_sum, 2)
+                sx = sum(ew * math.sin(math.radians(w[2])) for ew, w in zip(e_weights, matched_waves))
+                cy = sum(ew * math.cos(math.radians(w[2])) for ew, w in zip(e_weights, matched_waves))
+                wdir = round((math.degrees(math.atan2(sx, cy)) + 360.0) % 360.0, 1)
+                src_tag = f"era5_open_meteo+era5_wave:{d_str}"
+            else:
+                hs, tp, wdir = _derive_wind_sea_state(u10, v10, scalar_wind_speed_ms=wspd)
+                src_tag = f"era5_open_meteo:{d_str}"
+
             return HistoricalForcingSnapshot(
-                source=f"era5_open_meteo:{d_str}",
+                source=src_tag,
                 lat=round(lat, 4),
                 lon=round(lon, 4),
                 date_iso=date_iso,
@@ -502,7 +587,14 @@ class HistoricalReanalysisProvider:
             if not (math.isfinite(u10) and math.isfinite(v10)):
                 return None
             wspd = math.hypot(u10, v10)
-            hs, tp, wdir = _derive_wind_sea_state(u10, v10)
+            p_hpa = 1013.25
+            icoads = load_icoads_shipboard_grid()
+            if icoads is not None:
+                obs = icoads.query(lat, lon, target_date.year, target_date.month)
+                if obs is not None:
+                    p_hpa = obs.pressure_hpa
+                    wspd = max(wspd, 0.7 * wspd + 0.3 * obs.scalar_wind_speed_m_s)
+            hs, tp, wdir = _derive_wind_sea_state(u10, v10, scalar_wind_speed_ms=wspd)
             return HistoricalForcingSnapshot(
                 source=f"noaa_20crv3_daily:{target_date.isoformat()}",
                 lat=round(lat, 4),
@@ -511,13 +603,44 @@ class HistoricalReanalysisProvider:
                 u10_wind_m_s=round(u10, 3),
                 v10_wind_m_s=round(v10, 3),
                 wind_speed_m_s=round(wspd, 3),
-                pressure_hpa=1013.25,
+                pressure_hpa=round(p_hpa, 2),
                 wave_height_hs_m=hs,
                 wave_period_tp_s=tp,
                 wave_direction_to_deg=wdir,
             )
         except Exception:
             return None
+
+    def _lookup_icoads_local(
+        self, lat: float, lon: float, target_date: dt.date, date_iso: str
+    ) -> Optional[HistoricalForcingSnapshot]:
+        """Resolve pre-1940 wind, scalar speed, and sea-level pressure from cached NOAA ICOADS ship logs."""
+        if not (1780 <= target_date.year <= 1939):
+            return None
+        icoads = load_icoads_shipboard_grid()
+        if icoads is None:
+            return None
+        obs = icoads.query(lat, lon, target_date.year, target_date.month)
+        if obs is None:
+            return None
+        hs, tp, wdir = _derive_wind_sea_state(
+            obs.u10_wind_m_s,
+            obs.v10_wind_m_s,
+            scalar_wind_speed_ms=obs.scalar_wind_speed_m_s,
+        )
+        return HistoricalForcingSnapshot(
+            source=obs.source,
+            lat=round(lat, 4),
+            lon=round(lon, 4),
+            date_iso=date_iso,
+            u10_wind_m_s=obs.u10_wind_m_s,
+            v10_wind_m_s=obs.v10_wind_m_s,
+            wind_speed_m_s=obs.scalar_wind_speed_m_s,
+            pressure_hpa=obs.pressure_hpa,
+            wave_height_hs_m=hs,
+            wave_period_tp_s=tp,
+            wave_direction_to_deg=wdir,
+        )
 
     def get_forcing(
         self,
@@ -536,7 +659,17 @@ class HistoricalReanalysisProvider:
 
         if key in self._cache:
             return HistoricalForcingSnapshot.from_dict(self._cache[key])
+
+        if 1780 <= target_date.year <= 1835:
+            icoads_snap = self._lookup_icoads_local(lat, lon, target_date, date_iso)
+            if icoads_snap is not None:
+                self._cache[key] = icoads_snap.to_dict()
+                self._save_cache()
+            return icoads_snap
+
         if not self.allow_network:
+            if 1836 <= target_date.year <= 1939:
+                return self._lookup_icoads_local(lat, lon, target_date, date_iso)
             return None
 
         snap: Optional[HistoricalForcingSnapshot] = None
@@ -546,6 +679,8 @@ class HistoricalReanalysisProvider:
                 snap = self._fetch_20crv3_opendap(lat, lon, target_date, date_iso)
         elif 1836 <= target_date.year <= 1939:
             snap = self._fetch_20crv3_opendap(lat, lon, target_date, date_iso)
+            if snap is None:
+                snap = self._lookup_icoads_local(lat, lon, target_date, date_iso)
 
         if snap is not None:
             self._cache[key] = snap.to_dict()
@@ -588,6 +723,7 @@ class HistoricalReanalysisProvider:
             h_list: List[float] = []
             u_list: List[float] = []
             v_list: List[float] = []
+            t_keys: List[str] = []
             for t_str, sp, dr in zip(times, speeds, dirs, strict=False):
                 if sp is None or dr is None:
                     continue
@@ -598,12 +734,44 @@ class HistoricalReanalysisProvider:
                     h_list.append(rel_h)
                     u_list.append(ui)
                     v_list.append(vi)
+                    t_keys.append(str(t_str))
 
             if len(h_list) < 4:
                 return None
-            hs_l, tp_l, dir_l, cross_l = _compute_directional_swell_and_wind_sea(h_list, u_list, v_list)
+
+            wave_map = self._fetch_era5_wave_hourly_map(lat, lon, start_d, end_d)
+            syn_hs, syn_tp, syn_dir, syn_cross = _compute_directional_swell_and_wind_sea(h_list, u_list, v_list)
+            if wave_map and sum(1 for tk in t_keys if tk in wave_map) >= max(4, len(t_keys) // 2):
+                hs_l: List[float] = []
+                tp_l: List[float] = []
+                dir_l: List[float] = []
+                cross_l: List[float] = []
+                for idx_k, tk in enumerate(t_keys):
+                    if tk in wave_map:
+                        wh_i, tp_i, wdir_i = wave_map[tk]
+                        ui, vi = u_list[idx_k], v_list[idx_k]
+                        if math.hypot(ui, vi) > 0.25:
+                            wind_to_deg = (math.degrees(math.atan2(ui, vi)) + 360.0) % 360.0
+                            diff = abs(wind_to_deg - wdir_i) % 360.0
+                            cross_i = round(360.0 - diff if diff > 180.0 else diff, 1)
+                        else:
+                            cross_i = 0.0
+                        hs_l.append(wh_i)
+                        tp_l.append(tp_i)
+                        dir_l.append(wdir_i)
+                        cross_l.append(cross_i)
+                    else:
+                        hs_l.append(syn_hs[idx_k])
+                        tp_l.append(syn_tp[idx_k])
+                        dir_l.append(syn_dir[idx_k])
+                        cross_l.append(syn_cross[idx_k])
+                src_tag = f"era5_hourly+era5_wave:{ref_dt.strftime('%Y-%m-%dT%H:%M')}"
+            else:
+                hs_l, tp_l, dir_l, cross_l = syn_hs, syn_tp, syn_dir, syn_cross
+                src_tag = f"era5_hourly:{ref_dt.strftime('%Y-%m-%dT%H:%M')}"
+
             return SubdailyWindWaveSeries(
-                source=f"era5_hourly:{ref_dt.strftime('%Y-%m-%dT%H:%M')}",
+                source=src_tag,
                 lat=round(lat, 4),
                 lon=round(lon, 4),
                 date_iso=date_iso,
